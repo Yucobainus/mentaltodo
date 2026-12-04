@@ -1,0 +1,58 @@
+export type DateKey = string;
+export type Category = "Здоровье" | "Развитие" | "Забота о себе" | "Личное";
+export type ActivityIcon =
+  "book" | "movement" | "sun" | "moon" | "leaf" | "code";
+export interface Activity {
+  id: string;
+  title: string;
+  description: string;
+  category: Category;
+  icon: ActivityIcon;
+  kind: "simple" | "composite";
+  subtasks: { id: string; title: string }[];
+  content: string;
+}
+export interface Board {
+  id: string;
+  title: string;
+  description: string;
+  startDate: DateKey;
+  endDate: DateKey;
+  color: string;
+}
+export interface Schedule {
+  type: "daily" | "weekly" | "monthly" | "custom";
+  days: number[];
+  dates: DateKey[];
+}
+export interface ProgressEntry {
+  value: number;
+  completedSubtasks: string[];
+}
+export interface BoardActivity {
+  id: string;
+  boardId: string;
+  activityId: string;
+  addedAt: DateKey;
+  schedule: Schedule;
+  progress: Record<DateKey, ProgressEntry>;
+}
+export interface AppData {
+  version: 1;
+  activities: Activity[];
+  boards: Board[];
+  memberships: BoardActivity[];
+}
+export interface Bootstrap {
+  data: AppData;
+  today: DateKey;
+}
+export interface ActivityStats {
+  planned: number;
+  completed: number;
+  percent: number;
+  expectedPercent: number;
+  bestStreak: number;
+  currentStreak: number;
+  missed: number;
+}

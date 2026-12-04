@@ -11,6 +11,8 @@ export async function request(
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const result = await response.json().catch(() => null);
+  if (response.status === 401)
+    window.dispatchEvent(new Event("session-expired"));
   if (!response.ok)
     throw new Error(
       result?.error ?? "Сервер недоступен. Проверьте подключение и повторите.",

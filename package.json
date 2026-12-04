@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.12.0 <23"
   },
   "scripts": {
     "dev": "concurrently --kill-others-on-fail --names api,web \"npm:dev:server\" \"npm:dev:client\"",
@@ -12,21 +12,33 @@
     "dev:server": "tsx watch server/index.ts",
     "typecheck": "tsc -p tsconfig.client.json && tsc -p tsconfig.server.json --noEmit",
     "build": "npm run typecheck && vite build && tsc -p tsconfig.server.json",
-    "start": "node dist/server/index.js",
-    "test": "tsx --test tests/*.test.ts"
+    "start": "node dist/server/migrate.js && node dist/server/index.js",
+    "db:migrate": "tsx server/migrate.ts",
+    "db:import": "tsx server/import-profile.ts",
+    "test": "tsx --test tests/*.test.ts",
+    "test:database": "tsx --test tests/database.integration.ts"
   },
   "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "better-auth": "^1.7.29",
+    "dotenv": "^18.0.10",
     "express": "^5.1.0",
+    "express-rate-limit": "^8.7.5",
+    "helmet": "^8.3.0",
     "lucide-react": "^0.468.0",
+    "pg": "^8.23.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
+    "ws": "^8.23.1",
     "zod": "^4.1.0"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",
     "@types/node": "^22.10.0",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^5.0.0",
     "concurrently": "^9.1.0",
     "tsx": "^4.20.0",

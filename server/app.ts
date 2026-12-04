@@ -1,9 +1,12 @@
-import express, { type ErrorRequestHandler } from "express";
+import express, { type ErrorRequestHandler, type Response } from "express";
+import helmet from "helmet";
+import { rateLimit } from "express-rate-limit";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { AppData } from "../shared/types.js";
 import { isPlanned, todayKey, toDate } from "../shared/stats.js";
-import type { JsonStore } from "./store.js";
+import type { DataStore } from "./store.js";
+import type { AuthAccess } from "./auth.js";
 
 class HttpError extends Error {
   constructor(
@@ -79,21 +82,40 @@ const activitySchema = z
     "Добавьте хотя бы один шаг",
   );
 
-export function createApp(store: JsonStore, clock: () => string = todayKey) {
+export function createApp(
+  storeForUser: (ownerId: string) => DataStore,
+  auth: AuthAccess,
+  options: { allowedOrigins: string[]; production?: boolean },
+  clock: () => string = todayKey,
+) {
   const app = express();
+  const store = (res: Response) => res.locals.store as DataStore;
   app.disable("x-powered-by");
-  app.use(express.json({ limit: "100kb" }));
-  // This prototype is bound to loopback. Reject cross-origin writes to local data.
+  if (options.production) app.set("trust proxy", 1);
+  app.use(
+    helmet({
+      contentSecurityPolicy: options.production
+        ? {
+            directives: {
+              styleSrc: [
+                "'self'",
+                "'unsafe-inline'",
+                "https://fonts.googleapis.com",
+              ],
+              fontSrc: ["'self'", "https://fonts.gstatic.com"],
+              imgSrc: ["'self'", "data:"],
+              connectSrc: ["'self'"],
+            },
+          }
+        : false,
+    }),
+  );
   app.use("/api", (req, res, next) => {
     res.set("Cache-Control", "no-store");
     const origin = req.get("origin");
     if (origin && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {
       try {
-        if (
-          !["localhost", "127.0.0.1", "[::1]"].includes(
-            new URL(origin).hostname,
-          )
-        )
+        if (!options.allowedOrigins.includes(new URL(origin).origin))
           throw new Error();
       } catch {
         return next(new HttpError(403, "Источник запроса не разрешён"));
@@ -101,19 +123,52 @@ export function createApp(store: JsonStore, clock: () => string = todayKey) {
     }
     next();
   });
+  app.use(
+    "/api/auth",
+    rateLimit({
+      windowMs: 15 * 60 * 1000,
+      limit: 40,
+      skipSuccessfulRequests: true,
+      standardHeaders: "draft-8",
+      legacyHeaders: false,
+      message: { error: "Слишком много попыток. Попробуйте позже." },
+    }),
+  );
+  app.use("/api/auth", (req, _res, next) => {
+    // Overwrite any user-supplied value using Express's trusted proxy resolution.
+    req.headers["x-mental-client-ip"] =
+      req.ip ?? req.socket.remoteAddress ?? "";
+    next();
+  });
+  app.all("/api/auth/{*path}", auth.handler);
+  app.use(express.json({ limit: "100kb" }));
   const snapshot = (data: AppData) => ({ data, today: clock() });
   app.get("/api/health", (_req, res) => res.json({ ok: true }));
-  app.get("/api/bootstrap", (_req, res) => res.json(snapshot(store.read())));
+  app.use("/api", async (req, res, next) => {
+    const user = await auth.getUser(req.headers);
+    if (!user) {
+      res
+        .status(401)
+        .json({ error: "Войдите в аккаунт, чтобы открыть своё пространство." });
+      return;
+    }
+    res.locals.user = user;
+    res.locals.store = storeForUser(user.id);
+    next();
+  });
+  app.get("/api/bootstrap", async (_req, res) =>
+    res.json(snapshot(await store(res).read())),
+  );
   app.post("/api/boards", async (req, res) => {
     const input = boardSchema.parse(req.body);
-    const data = await store.update((draft) => {
+    const data = await store(res).update((draft) => {
       draft.boards.push({ id: randomUUID(), ...input });
     });
     res.status(201).json(snapshot(data));
   });
   app.patch("/api/boards/:id", async (req, res) => {
     const input = boardSchema.parse(req.body);
-    const data = await store.update((draft) => {
+    const data = await store(res).update((draft) => {
       const board = draft.boards.find((b) => b.id === req.params.id);
       if (!board) throw new HttpError(404, "Доска не найдена");
       Object.assign(board, input);
@@ -122,7 +177,7 @@ export function createApp(store: JsonStore, clock: () => string = todayKey) {
   });
   app.post("/api/activities", async (req, res) => {
     const input = activitySchema.parse(req.body);
-    const data = await store.update((draft) => {
+    const data = await store(res).update((draft) => {
       draft.activities.push({
         ...input,
         id: randomUUID(),
@@ -136,7 +191,7 @@ export function createApp(store: JsonStore, clock: () => string = todayKey) {
   });
   app.patch("/api/activities/:id/notes", async (req, res) => {
     const input = z.object({ content: z.string().max(5000) }).parse(req.body);
-    const data = await store.update((draft) => {
+    const data = await store(res).update((draft) => {
       const activity = draft.activities.find((a) => a.id === req.params.id);
       if (!activity) throw new HttpError(404, "Активность не найдена");
       activity.content = input.content;
@@ -151,7 +206,7 @@ export function createApp(store: JsonStore, clock: () => string = todayKey) {
         addedAt: dateSchema,
       })
       .parse(req.body);
-    const data = await store.update((draft) => {
+    const data = await store(res).update((draft) => {
       const board = draft.boards.find((b) => b.id === req.params.id);
       if (!board) throw new HttpError(404, "Доска не найдена");
       if (!draft.activities.some((a) => a.id === input.activityId))
@@ -185,7 +240,7 @@ export function createApp(store: JsonStore, clock: () => string = todayKey) {
         "Укажите один способ выполнения",
       )
       .parse(req.body);
-    const data = await store.update((draft) => {
+    const data = await store(res).update((draft) => {
       const membership = draft.memberships.find((m) => m.id === req.params.id);
       if (!membership)
         throw new HttpError(404, "Активность на доске не найдена");
@@ -225,11 +280,9 @@ export function createApp(store: JsonStore, clock: () => string = todayKey) {
   );
   const handleError: ErrorRequestHandler = (error, _req, res, _next) => {
     if (error instanceof z.ZodError) {
-      res
-        .status(400)
-        .json({
-          error: error.issues[0]?.message ?? "Проверьте введённые данные",
-        });
+      res.status(400).json({
+        error: error.issues[0]?.message ?? "Проверьте введённые данные",
+      });
       return;
     }
     if (error instanceof HttpError) {

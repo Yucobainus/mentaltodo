@@ -47,6 +47,11 @@ export interface Bootstrap {
   data: AppData;
   today: DateKey;
 }
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+}
 export interface ActivityStats {
   planned: number;
   completed: number;

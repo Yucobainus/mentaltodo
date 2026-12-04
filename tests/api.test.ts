@@ -21,7 +21,21 @@ before(async () => {
   file = resolve(directory, "data.json");
   store = new JsonStore(file);
   await store.initialize(() => createSeed("2026-12-04"));
-  server = createApp(store, () => "2026-12-04").listen(0, "127.0.0.1");
+  server = createApp(
+    () => store,
+    {
+      handler: (_req, res) => {
+        res.sendStatus(404);
+      },
+      async getUser(headers) {
+        return headers.cookie === "test_session=allowed"
+          ? { id: "test-user", name: "Test", email: "test@example.invalid" }
+          : null;
+      },
+    },
+    { allowedOrigins: ["http://127.0.0.1"] },
+    () => "2026-12-04",
+  ).listen(0, "127.0.0.1");
   await once(server, "listening");
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
 });
@@ -41,8 +55,10 @@ after(async () => {
 async function api(path: string, method = "GET", body?: unknown) {
   return fetch(`${base}${path}`, {
     method,
-    headers:
-      body === undefined ? undefined : { "Content-Type": "application/json" },
+    headers: {
+      Cookie: "test_session=allowed",
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }

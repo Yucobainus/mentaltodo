@@ -2,6 +2,11 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { AppData } from "../shared/types.js";
 
+export interface DataStore {
+  read(): AppData | Promise<AppData>;
+  update(mutate: (draft: AppData) => void): Promise<AppData>;
+}
+
 export class JsonStore {
   private data!: AppData;
   private queue: Promise<void> = Promise.resolve();

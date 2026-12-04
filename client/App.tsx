@@ -12,6 +12,7 @@ import {
   Layers,
   LayoutGrid,
   Leaf,
+  LogOut,
   Menu,
   Plus,
   Search,
@@ -36,6 +37,7 @@ import {
   toDate,
 } from "../shared/stats";
 import { request } from "./api";
+import { useAuth } from "./auth";
 import {
   ActivityGlyph,
   FormErrorContext,
@@ -325,6 +327,7 @@ function ActivityRow({
 }
 
 export default function App() {
+  const { user, signOut } = useAuth();
   const [snapshot, setSnapshot] = useState<Bootstrap | null>(null);
   const [view, setView] = useState<View>(getView);
   const [boardId, setBoardId] = useState("");
@@ -588,17 +591,24 @@ export default function App() {
               </p>
             </div>
             <div className="profile">
-              <span className="avatar">М</span>
+              <span className="avatar">
+                {user.name.slice(0, 1).toLocaleUpperCase("ru")}
+              </span>
               <span>
-                <strong>Моё пространство</strong>
-                <small>Локальный прототип</small>
+                <strong title={user.name}>{user.name}</strong>
+                <small title={user.email}>{user.email}</small>
               </span>
               <button
                 className="icon-button"
-                aria-label="О приложении"
-                onClick={() => openDialog("about")}
+                aria-label="Выйти из аккаунта"
+                onClick={async () => {
+                  if (!(await signOut()))
+                    setError(
+                      "Не удалось выйти из аккаунта. Попробуйте ещё раз.",
+                    );
+                }}
               >
-                <CircleHelp size={18} />
+                <LogOut size={18} />
               </button>
             </div>
           </div>
@@ -1151,9 +1161,9 @@ export default function App() {
                 <li>Сравнивайте результат с планом в статистике.</li>
               </ul>
               <p className="field-hint">
-                Это локальный прототип с демонстрационными данными. Изменения
-                сохраняются сервером в файл на этом компьютере. Составные
-                активности учитываются пропорционально выполненным шагам.
+                Ваши доски и активности доступны только в вашем аккаунте.
+                Составные активности учитываются пропорционально выполненным
+                шагам.
               </p>
               <button
                 className="button primary"

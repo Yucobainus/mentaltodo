@@ -1,0 +1,244 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import test from "node:test";
+import { authAccess, createAuth } from "../server/auth.js";
+import { createApp } from "../server/app.js";
+import { readConfig } from "../server/config.js";
+import { createPool } from "../server/database.js";
+import { PostgresStore } from "../server/postgres-store.js";
+import type { Bootstrap } from "../shared/types.js";
+
+test("real PostgreSQL authentication, sessions, isolation, and concurrent writes", async (t) => {
+  const config = readConfig();
+  assert.equal(
+    process.env.NEON_BRANCH,
+    "development",
+    "Database tests require NEON_BRANCH=development in a gitignored .env.",
+  );
+  const pool = createPool(config.DATABASE_URL);
+  const server = createServer();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const localConfig = {
+    ...config,
+    origin,
+    allowedOrigins: [origin],
+    production: false,
+  };
+  const auth = createAuth(pool, localConfig);
+  server.on(
+    "request",
+    createApp(
+      (ownerId) => new PostgresStore(pool, ownerId),
+      authAccess(auth),
+      localConfig,
+    ),
+  );
+  const suffix = randomBytes(10).toString("hex");
+  const emailA = `qa-a-${suffix}@example.invalid`;
+  const emailB = `qa-b-${suffix}@example.invalid`;
+  const password = randomBytes(30).toString("base64url");
+  let cookieA = "",
+    cookieB = "",
+    userA = "",
+    boardId = "";
+  const board = {
+    title: "Private integration board",
+    description: "",
+    startDate: "2026-12-01",
+    endDate: "2026-12-31",
+    color: "#31866c",
+  };
+  const call = (path: string, method = "GET", body?: unknown, cookie = "") =>
+    fetch(`${origin}/api${path}`, {
+      method,
+      headers: {
+        Origin: origin,
+        ...(cookie ? { Cookie: cookie } : {}),
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  const cookie = (response: Response) =>
+    response.headers
+      .getSetCookie()
+      .map((value) => value.split(";")[0])
+      .join("; ");
+  try {
+    await t.test("protected routes deny anonymous requests", async () => {
+      assert.equal((await call("/bootstrap")).status, 401);
+      assert.equal((await call("/boards", "POST", board)).status, 401);
+    });
+    await t.test(
+      "signup validates passwords and issues an HttpOnly session cookie",
+      async () => {
+        assert.equal(
+          (
+            await call("/auth/sign-up/email", "POST", {
+              name: "QA A",
+              email: emailA,
+              password: "short",
+            })
+          ).status,
+          400,
+        );
+        const response = await call("/auth/sign-up/email", "POST", {
+          name: "QA A",
+          email: emailA,
+          password,
+        });
+        assert.equal(response.status, 200);
+        assert.ok(
+          response.headers
+            .getSetCookie()
+            .some(
+              (value) => /HttpOnly/i.test(value) && /SameSite=Lax/i.test(value),
+            ),
+        );
+        cookieA = cookie(response);
+        userA = (await response.json()).user.id;
+        assert.ok(userA);
+        const stored = await pool.query<{ password: string }>(
+          'SELECT password FROM account WHERE "userId" = $1',
+          [userA],
+        );
+        assert.equal(stored.rows.length, 1);
+        assert.ok(
+          stored.rows.every(
+            (row) => row.password.length > 50 && row.password !== password,
+          ),
+        );
+      },
+    );
+    await t.test(
+      "first user receives a private empty workspace and persistent boards",
+      async () => {
+        const first = (await (
+          await call("/bootstrap", "GET", undefined, cookieA)
+        ).json()) as Bootstrap;
+        assert.equal(first.data.boards.length, 0);
+        const created = await call("/boards", "POST", board, cookieA);
+        assert.equal(created.status, 201);
+        boardId = ((await created.json()) as Bootstrap).data.boards[0].id;
+      },
+    );
+    await t.test(
+      "another user cannot read or change the first user’s board",
+      async () => {
+        const response = await call("/auth/sign-up/email", "POST", {
+          name: "QA B",
+          email: emailB,
+          password,
+        });
+        assert.equal(response.status, 200);
+        cookieB = cookie(response);
+        const own = (await (
+          await call("/bootstrap", "GET", undefined, cookieB)
+        ).json()) as Bootstrap;
+        assert.equal(own.data.boards.length, 0);
+        assert.equal(
+          (
+            await call(
+              `/boards/${boardId}`,
+              "PATCH",
+              { ...board, title: "Unauthorized change" },
+              cookieB,
+            )
+          ).status,
+          404,
+        );
+        const original = (await (
+          await call("/bootstrap", "GET", undefined, cookieA)
+        ).json()) as Bootstrap;
+        assert.equal(original.data.boards[0].title, board.title);
+      },
+    );
+    await t.test("transactions preserve concurrent writes", async () => {
+      const responses = await Promise.all(
+        ["One", "Two"].map((title) =>
+          call("/boards", "POST", { ...board, title }, cookieA),
+        ),
+      );
+      assert.ok(responses.every((response) => response.status === 201));
+      const result = (await (
+        await call("/bootstrap", "GET", undefined, cookieA)
+      ).json()) as Bootstrap;
+      assert.equal(result.data.boards.length, 3);
+      const other = (await (
+        await call("/bootstrap", "GET", undefined, cookieB)
+      ).json()) as Bootstrap;
+      assert.equal(other.data.boards.length, 0);
+    });
+    await t.test(
+      "invalid credentials and cross-origin writes are rejected",
+      async () => {
+        const wrong = await call("/auth/sign-in/email", "POST", {
+          email: emailA,
+          password: randomBytes(24).toString("hex"),
+        });
+        assert.equal(wrong.status, 401);
+        assert.equal((await wrong.json()).code, "INVALID_EMAIL_OR_PASSWORD");
+        const crossOrigin = await fetch(`${origin}/api/boards`, {
+          method: "POST",
+          headers: {
+            Origin: "https://other.example",
+            Cookie: cookieA,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(board),
+        });
+        assert.equal(crossOrigin.status, 403);
+      },
+    );
+    await t.test(
+      "logout revokes the existing cookie and login restores persisted data",
+      async () => {
+        assert.equal(
+          (await call("/auth/sign-out", "POST", {}, cookieA)).status,
+          200,
+        );
+        assert.equal(
+          (await call("/bootstrap", "GET", undefined, cookieA)).status,
+          401,
+        );
+        const response = await call("/auth/sign-in/email", "POST", {
+          email: emailA,
+          password,
+        });
+        assert.equal(response.status, 200);
+        cookieA = cookie(response);
+        const restored = (await (
+          await call("/bootstrap", "GET", undefined, cookieA)
+        ).json()) as Bootstrap;
+        assert.equal(restored.data.boards.length, 3);
+      },
+    );
+    await t.test(
+      "sessions and data survive recreation of the auth instance and database pool",
+      async () => {
+        const reopenedPool = createPool(config.DATABASE_URL);
+        try {
+          const reopened = authAccess(createAuth(reopenedPool, localConfig));
+          const user = await reopened.getUser({ cookie: cookieA });
+          assert.equal(user?.id, userA);
+          assert.equal(
+            (await new PostgresStore(reopenedPool, userA).read()).boards.length,
+            3,
+          );
+        } finally {
+          await reopenedPool.end();
+        }
+      },
+    );
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((done, reject) =>
+      server.close((error) => (error ? reject(error) : done())),
+    );
+    await pool.end();
+  }
+});

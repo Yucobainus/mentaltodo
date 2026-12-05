@@ -64,23 +64,32 @@ const boardSchema = z
         730,
     "Период доски — от 1 до 731 дня",
   );
-const activitySchema = z
-  .object({
-    title: z.string().trim().min(1).max(120),
-    description: z.string().trim().max(2000).default(""),
-    category: z.enum(["Здоровье", "Развитие", "Забота о себе", "Личное"]),
-    icon: z.enum(["book", "movement", "sun", "moon", "leaf", "code"]),
-    kind: z.enum(["simple", "composite"]),
-    subtasks: z
-      .array(z.object({ title: z.string().trim().min(1).max(120) }))
-      .max(20)
-      .default([]),
-    content: z.string().max(5000).default(""),
-  })
-  .refine(
-    (value) => value.kind === "simple" || value.subtasks.length > 0,
-    "Добавьте хотя бы один шаг",
-  );
+const activityFields = z.object({
+  title: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(2000).default(""),
+  category: z.enum(["Здоровье", "Развитие", "Забота о себе", "Личное"]),
+  icon: z.enum(["book", "movement", "sun", "moon", "leaf", "code"]),
+  kind: z.enum(["simple", "composite"]),
+  subtasks: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        title: z.string().trim().min(1).max(120),
+      }),
+    )
+    .max(20)
+    .default([]),
+  content: z.string().max(5000).default(""),
+});
+const validActivity = (value: { kind: string; subtasks: unknown[] }) =>
+  value.kind === "simple" || value.subtasks.length > 0;
+const activitySchema = activityFields.refine(
+  validActivity,
+  "Добавьте хотя бы один шаг",
+);
+const editActivitySchema = activityFields
+  .extend({ confirmProgressChange: z.boolean().default(false) })
+  .refine(validActivity, "Добавьте хотя бы один шаг");
 
 export function createApp(
   storeForUser: (ownerId: string) => DataStore,
@@ -198,6 +207,73 @@ export function createApp(
     });
     res.json(snapshot(data));
   });
+  app.patch("/api/activities/:id", async (req, res) => {
+    const { confirmProgressChange, ...input } = editActivitySchema.parse(
+      req.body,
+    );
+    const data = await store(res).update((draft) => {
+      const activity = draft.activities.find((a) => a.id === req.params.id);
+      if (!activity) throw new HttpError(404, "Активность не найдена");
+      const seen = new Set<string>();
+      const subtasks =
+        input.kind === "simple"
+          ? []
+          : input.subtasks.map((step) => {
+              if (
+                step.id !== undefined &&
+                (!activity.subtasks.some((s) => s.id === step.id) ||
+                  seen.has(step.id))
+              )
+                throw new HttpError(
+                  400,
+                  "Неизвестный или повторяющийся шаг активности",
+                );
+              const id = step.id ?? randomUUID();
+              seen.add(id);
+              return { id, title: step.title };
+            });
+      const structuralChange =
+        activity.kind !== input.kind ||
+        activity.subtasks.length !== subtasks.length ||
+        activity.subtasks.some((step) => !seen.has(step.id));
+      const memberships = draft.memberships.filter(
+        (m) => m.activityId === activity.id,
+      );
+      if (
+        structuralChange &&
+        memberships.some((m) => Object.keys(m.progress).length) &&
+        !confirmProgressChange
+      )
+        throw new HttpError(
+          409,
+          "Изменение типа или состава шагов пересчитает прогресс на всех досках. Подтвердите изменение в редакторе.",
+        );
+      if (structuralChange) {
+        for (const membership of memberships) {
+          for (const [date, entry] of Object.entries(membership.progress)) {
+            const completedSubtasks =
+              input.kind === "simple"
+                ? []
+                : activity.kind === "simple"
+                  ? entry.value >= 1
+                    ? subtasks.map((step) => step.id)
+                    : []
+                  : entry.completedSubtasks.filter((id) => seen.has(id));
+            const value =
+              input.kind === "simple"
+                ? entry.value >= 1
+                  ? 1
+                  : 0
+                : completedSubtasks.length / subtasks.length;
+            if (value === 0) delete membership.progress[date];
+            else membership.progress[date] = { value, completedSubtasks };
+          }
+        }
+      }
+      Object.assign(activity, { ...input, subtasks });
+    });
+    res.json(snapshot(data));
+  });
   app.post("/api/boards/:id/activities", async (req, res) => {
     const input = z
       .object({
@@ -227,6 +303,21 @@ export function createApp(
       });
     });
     res.status(201).json(snapshot(data));
+  });
+  app.patch("/api/memberships/:id", async (req, res) => {
+    const input = z
+      .object({ schedule: scheduleSchema, addedAt: dateSchema })
+      .parse(req.body);
+    const data = await store(res).update((draft) => {
+      const membership = draft.memberships.find((m) => m.id === req.params.id);
+      if (!membership)
+        throw new HttpError(404, "Активность на доске не найдена");
+      const board = draft.boards.find((b) => b.id === membership.boardId)!;
+      if (input.addedAt < board.startDate || input.addedAt > board.endDate)
+        throw new HttpError(400, "Дата добавления должна быть в периоде доски");
+      Object.assign(membership, input);
+    });
+    res.json(snapshot(data));
   });
   app.put("/api/memberships/:id/progress", async (req, res) => {
     const input = z

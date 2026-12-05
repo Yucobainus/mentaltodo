@@ -868,6 +868,65 @@ h1 {
 .activity-row {
   border-bottom: 1px solid var(--line);
 }
+.activity-edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 22px;
+  margin-bottom: 18px;
+}
+.activity-edit-actions .text-button,
+.library-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.library-edit {
+  align-self: flex-start;
+  margin-bottom: 18px;
+  font-size: 0.8125rem;
+}
+.activity-settings {
+  flex-shrink: 0;
+}
+.activity-editor-panel {
+  max-width: 800px;
+  margin-top: 28px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.step-editor-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+.step-editor-row input {
+  min-width: 0;
+  flex: 1;
+}
+.step-editor-row .icon-button {
+  flex-shrink: 0;
+}
+.progress-change-notice {
+  padding: 16px;
+  background: #fff8e9;
+  border: 1px solid #eadbb5;
+  border-radius: 8px;
+  font-size: 0.8125rem;
+  line-height: 1.8;
+}
+.form-body .progress-change-notice label.confirmation-check {
+  flex-direction: row;
+  align-items: flex-start;
+  margin-top: 12px;
+}
+.form-body .progress-change-notice input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  margin-top: 3px;
+}
 .activity-main {
   display: flex;
   align-items: center;

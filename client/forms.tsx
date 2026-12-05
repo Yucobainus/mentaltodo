@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from "react";
-import { Plus, Check, Search } from "lucide-react";
+import { Plus, Check, Search, ArrowUp, ArrowDown, Trash2 } from "lucide-react";
 import type {
   Activity,
   ActivityIcon,
   AppData,
   Board,
+  BoardActivity,
   Schedule,
 } from "../shared/types";
 import { dateKey, toDate } from "../shared/stats";
@@ -132,149 +133,310 @@ export function BoardForm({
   );
 }
 export function ActivityForm({
+  activity,
+  standalone = false,
+  hasProgress = false,
   submit,
   close,
   busy,
 }: {
+  activity?: Activity;
+  standalone?: boolean;
+  hasProgress?: boolean;
   submit: Submit;
   close: () => void;
   busy: boolean;
 }) {
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
-  const [category, setCategory] = useState<Activity["category"]>("Личное");
-  const [icon, setIcon] = useState<ActivityIcon>("leaf");
-  const [kind, setKind] = useState<Activity["kind"]>("simple");
+  const [title, setTitle] = useState(activity?.title ?? "");
+  const [description, setDescription] = useState(activity?.description ?? "");
+  const [category, setCategory] = useState<Activity["category"]>(
+    activity?.category ?? "Личное",
+  );
+  const [icon, setIcon] = useState<ActivityIcon>(activity?.icon ?? "leaf");
+  const [kind, setKind] = useState<Activity["kind"]>(
+    activity?.kind ?? "simple",
+  );
   const [subtasks, setSubtasks] = useState("");
+  const [steps, setSteps] = useState<
+    { id?: string; title: string; key: string }[]
+  >(() => activity?.subtasks.map((step) => ({ ...step, key: step.id })) ?? []);
+  const [content, setContent] = useState(activity?.content ?? "");
+  const [confirmed, setConfirmed] = useState(false);
+  const effectiveSteps = kind === "composite" ? steps : [];
+  const needsConfirmation =
+    !!activity &&
+    hasProgress &&
+    (kind !== activity.kind ||
+      effectiveSteps.length !== activity.subtasks.length ||
+      activity.subtasks.some(
+        (step) => !effectiveSteps.some((s) => s.id === step.id),
+      ));
+  function moveStep(index: number, offset: number) {
+    setSteps((current) => {
+      const next = [...current];
+      [next[index], next[index + offset]] = [next[index + offset], next[index]];
+      return next;
+    });
+  }
   async function save(event: FormEvent) {
     event.preventDefault();
     if (
-      await submit("/activities", "POST", {
-        title,
-        description,
-        category,
-        icon,
-        kind,
-        subtasks:
-          kind === "composite"
-            ? subtasks
-                .split("\n")
-                .map((s) => s.trim())
-                .filter(Boolean)
-                .map((title) => ({ title }))
-            : [],
-        content: "",
-      })
+      await submit(
+        activity ? `/activities/${activity.id}` : "/activities",
+        activity ? "PATCH" : "POST",
+        {
+          title,
+          description,
+          category,
+          icon,
+          kind,
+          subtasks:
+            kind === "composite"
+              ? activity
+                ? steps.map(({ id, title }) => ({ id, title }))
+                : subtasks
+                    .split("\n")
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                    .map((title) => ({ title }))
+              : [],
+          content,
+          ...(activity ? { confirmProgressChange: confirmed } : {}),
+        },
+      )
     )
       close();
   }
-  return (
-    <Modal title="Новая активность" onClose={close}>
-      <form className="form-body" onSubmit={save}>
-        <p className="form-intro">
-          Создайте активность один раз и добавляйте её на разные доски со своим
-          расписанием.
-        </p>
-        <label>
-          Название
-          <input
-            autoFocus
-            required
-            maxLength={120}
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="Например, учить английский"
-          />
-        </label>
-        <label>
-          Описание
-          <textarea
-            rows={3}
-            maxLength={2000}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Что вы хотите делать и почему?"
-          />
-        </label>
-        <label>
-          Категория
-          <select
-            value={category}
-            onChange={(e) =>
-              setCategory(e.target.value as Activity["category"])
-            }
-          >
-            {["Здоровье", "Развитие", "Забота о себе", "Личное"].map((c) => (
-              <option key={c}>{c}</option>
-            ))}
-          </select>
-        </label>
-        <fieldset>
-          <legend>Иконка</legend>
-          <div className="icon-options">
-            {(
-              [
-                "book",
-                "sun",
-                "movement",
-                "code",
-                "moon",
-                "leaf",
-              ] as ActivityIcon[]
-            ).map((value) => (
+  const form = (
+    <form className="form-body" onSubmit={save}>
+      <p className="form-intro">
+        {activity
+          ? "Вы редактируете саму активность. Название, описание и шаги изменятся на всех досках, куда она добавлена. Расписание каждой доски сохраняется отдельно."
+          : "Создайте активность один раз и добавляйте её на разные доски со своим расписанием."}
+      </p>
+      <label>
+        Название
+        <input
+          autoFocus
+          required
+          maxLength={120}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="Например, учить английский"
+        />
+      </label>
+      <label>
+        Описание
+        <textarea
+          rows={3}
+          maxLength={2000}
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          placeholder="Что вы хотите делать и почему?"
+        />
+      </label>
+      <label>
+        Категория
+        <select
+          value={category}
+          onChange={(e) => setCategory(e.target.value as Activity["category"])}
+        >
+          {["Здоровье", "Развитие", "Забота о себе", "Личное"].map((c) => (
+            <option key={c}>{c}</option>
+          ))}
+        </select>
+      </label>
+      <fieldset>
+        <legend>Иконка</legend>
+        <div className="icon-options">
+          {(
+            [
+              "book",
+              "sun",
+              "movement",
+              "code",
+              "moon",
+              "leaf",
+            ] as ActivityIcon[]
+          ).map((value) => (
+            <button
+              type="button"
+              key={value}
+              aria-label={`Иконка ${value}`}
+              aria-pressed={icon === value}
+              className={icon === value ? "chosen" : ""}
+              onClick={() => setIcon(value)}
+            >
+              <ActivityGlyph icon={value} />
+            </button>
+          ))}
+        </div>
+      </fieldset>
+      <label>
+        Тип активности
+        <select
+          value={kind}
+          onChange={(e) => setKind(e.target.value as Activity["kind"])}
+        >
+          <option value="simple">Простая — одна отметка</option>
+          <option value="composite">Составная — несколько шагов</option>
+        </select>
+      </label>
+      {kind === "composite" && activity && (
+        <fieldset className="step-editor">
+          <legend>Шаги активности</legend>
+          {steps.map((step, index) => (
+            <div className="step-editor-row" key={step.key}>
+              <input
+                aria-label={`Шаг ${index + 1}`}
+                required
+                maxLength={120}
+                value={step.title}
+                onChange={(e) =>
+                  setSteps((current) =>
+                    current.map((s, i) =>
+                      i === index ? { ...s, title: e.target.value } : s,
+                    ),
+                  )
+                }
+              />
               <button
                 type="button"
-                key={value}
-                aria-label={`Иконка ${value}`}
-                aria-pressed={icon === value}
-                className={icon === value ? "chosen" : ""}
-                onClick={() => setIcon(value)}
+                className="icon-button"
+                disabled={index === 0 || busy}
+                aria-label={`Поднять шаг ${index + 1}`}
+                onClick={() => moveStep(index, -1)}
               >
-                <ActivityGlyph icon={value} />
+                <ArrowUp size={16} />
               </button>
-            ))}
-          </div>
-        </fieldset>
-        <label>
-          Тип активности
-          <select
-            value={kind}
-            onChange={(e) => setKind(e.target.value as Activity["kind"])}
+              <button
+                type="button"
+                className="icon-button"
+                disabled={index === steps.length - 1 || busy}
+                aria-label={`Опустить шаг ${index + 1}`}
+                onClick={() => moveStep(index, 1)}
+              >
+                <ArrowDown size={16} />
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                disabled={busy}
+                aria-label={`Удалить шаг ${index + 1}`}
+                onClick={() =>
+                  setSteps((current) => current.filter((_, i) => i !== index))
+                }
+              >
+                <Trash2 size={16} />
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            className="text-button create-inline"
+            disabled={steps.length >= 20 || busy}
+            onClick={() =>
+              setSteps((current) => [
+                ...current,
+                { key: crypto.randomUUID(), title: "" },
+              ])
+            }
           >
-            <option value="simple">Простая — одна отметка</option>
-            <option value="composite">Составная — несколько шагов</option>
-          </select>
+            <Plus size={17} />
+            Добавить шаг
+          </button>
+          <p className="field-hint">
+            До 20 шагов. Переименование и перестановка сохраняют отметки
+            выполнения.
+          </p>
+        </fieldset>
+      )}
+      {kind === "composite" && !activity && (
+        <label>
+          Шаги, каждый с новой строки
+          <textarea
+            required
+            rows={4}
+            value={subtasks}
+            onChange={(e) => setSubtasks(e.target.value)}
+            placeholder={"Стакан воды\nРазминка\nПлан на день"}
+          />
+          <span className="field-hint">
+            Прогресс за день = выполненные шаги / все шаги.
+          </span>
         </label>
-        {kind === "composite" && (
-          <label>
-            Шаги, каждый с новой строки
-            <textarea
-              required
-              rows={4}
-              value={subtasks}
-              onChange={(e) => setSubtasks(e.target.value)}
-              placeholder={"Стакан воды\nРазминка\nПлан на день"}
+      )}
+      {activity && (
+        <label>
+          Заметки и материалы
+          <textarea
+            rows={4}
+            maxLength={5000}
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+          />
+        </label>
+      )}
+      {needsConfirmation && (
+        <div className="progress-change-notice">
+          <p>
+            Изменение типа, добавление или удаление шагов пересчитает прогресс
+            на всех досках. Удалённые шаги перестанут учитываться; новые
+            начнутся невыполненными. При переходе к простой активности частично
+            выполненные дни станут невыполненными, полностью выполненные
+            сохранятся. При переходе к составной ранее выполненные дни получат
+            все шаги.
+          </p>
+          <label className="confirmation-check">
+            <input
+              type="checkbox"
+              checked={confirmed}
+              onChange={(e) => setConfirmed(e.target.checked)}
             />
-            <span className="field-hint">
-              Прогресс за день = выполненные шаги / все шаги.
-            </span>
+            Я понимаю и подтверждаю пересчёт прогресса
           </label>
-        )}
-        <footer className="modal-footer">
-          <button className="button secondary" type="button" onClick={close}>
-            Отмена
-          </button>
-          <button disabled={busy || !title.trim()} className="button primary">
-            {busy ? "Сохраняем…" : "Создать активность"}
-          </button>
-        </footer>
-      </form>
+        </div>
+      )}
+      <footer className="modal-footer">
+        <button className="button secondary" type="button" onClick={close}>
+          Отмена
+        </button>
+        <button
+          disabled={
+            busy ||
+            !title.trim() ||
+            (needsConfirmation && !confirmed) ||
+            (kind === "composite" &&
+              (activity
+                ? !steps.length || steps.some((s) => !s.title.trim())
+                : !subtasks.trim()))
+          }
+          className="button primary"
+        >
+          {busy
+            ? "Сохраняем…"
+            : activity
+              ? "Сохранить изменения"
+              : "Создать активность"}
+        </button>
+      </footer>
+    </form>
+  );
+  return standalone ? (
+    form
+  ) : (
+    <Modal
+      title={activity ? "Редактировать активность" : "Новая активность"}
+      onClose={close}
+    >
+      {form}
     </Modal>
   );
 }
 export function AddActivityForm({
   data,
   initialBoardId,
+  membership,
   today,
   initialActivityId,
   submit,
@@ -284,6 +446,7 @@ export function AddActivityForm({
 }: {
   data: AppData;
   initialBoardId?: string;
+  membership?: BoardActivity;
   today: string;
   initialActivityId?: string;
   submit: Submit;
@@ -291,35 +454,43 @@ export function AddActivityForm({
   busy: boolean;
   create: () => void;
 }) {
-  const [boardId, setBoardId] = useState(initialBoardId ?? "");
+  const fixedActivityId = membership?.activityId ?? initialActivityId;
+  const [boardId, setBoardId] = useState(
+    membership?.boardId ?? initialBoardId ?? "",
+  );
   const board = data.boards.find((item) => item.id === boardId);
-  const initialActivity = data.activities.find((a) => a.id === initialActivityId);
+  const initialActivity = data.activities.find((a) => a.id === fixedActivityId);
   const existing = new Set(
     data.memberships
-      .filter((m) => m.boardId === board?.id)
+      .filter((m) => m.boardId === board?.id && m.id !== membership?.id)
       .map((m) => m.activityId),
   );
   const available = data.activities.filter(
     (a) =>
-      !existing.has(a.id) && (!initialActivityId || a.id === initialActivityId),
+      !existing.has(a.id) && (!fixedActivityId || a.id === fixedActivityId),
   );
   const [activityId, setActivityId] = useState(
-    initialActivityId ?? available[0]?.id ?? "",
+    fixedActivityId ?? available[0]?.id ?? "",
   );
   const [search, setSearch] = useState("");
-  const [schedule, setSchedule] = useState<Schedule>({
-    type: "daily",
-    days: [],
-    dates: [],
-  });
-  const [addedAt, setAddedAt] = useState(
-    board && today < board.startDate
-      ? board.startDate
-      : board && today > board.endDate
-        ? board.endDate
-        : today,
+  const [schedule, setSchedule] = useState<Schedule>(
+    membership?.schedule ?? {
+      type: "daily",
+      days: [],
+      dates: [],
+    },
   );
-  const [customDates, setCustomDates] = useState("");
+  const [addedAt, setAddedAt] = useState(
+    membership?.addedAt ??
+      (board && today < board.startDate
+        ? board.startDate
+        : board && today > board.endDate
+          ? board.endDate
+          : today),
+  );
+  const [customDates, setCustomDates] = useState(
+    membership?.schedule.dates.join(", ") ?? "",
+  );
   function chooseBoard(nextId: string) {
     const next = data.boards.find((item) => item.id === nextId);
     setBoardId(nextId);
@@ -337,7 +508,7 @@ export function AddActivityForm({
             (m) => m.boardId === next.id && m.activityId === a.id,
           ),
       );
-      if (!initialActivityId && !nextAvailable.some((a) => a.id === activityId))
+      if (!fixedActivityId && !nextAvailable.some((a) => a.id === activityId))
         setActivityId(nextAvailable[0]?.id ?? "");
     }
   }
@@ -349,11 +520,17 @@ export function AddActivityForm({
         ? { ...schedule, dates: customDates.split(/[\s,;]+/).filter(Boolean) }
         : schedule;
     if (
-      await submit(`/boards/${board.id}/activities`, "POST", {
-        activityId,
-        schedule: planned,
-        addedAt,
-      })
+      await submit(
+        membership
+          ? `/memberships/${membership.id}`
+          : `/boards/${board.id}/activities`,
+        membership ? "PATCH" : "POST",
+        {
+          ...(!membership ? { activityId } : {}),
+          schedule: planned,
+          addedAt,
+        },
+      )
     )
       close();
   }
@@ -366,19 +543,25 @@ export function AddActivityForm({
     });
   }
   return (
-    <Modal title="Добавить на доску" onClose={close} wide>
+    <Modal
+      title={membership ? "Настройки на этой доске" : "Добавить на доску"}
+      onClose={close}
+      wide
+    >
       <form className="form-body" onSubmit={save}>
         <p className="form-intro">
-          {initialActivity
-            ? `Выберите доску и расписание для «${initialActivity.title}».`
-            : "Выберите доску, активность и задайте её расписание."}
+          {membership
+            ? `Настройте расписание и дату начала для «${initialActivity?.title}».`
+            : initialActivity
+              ? `Выберите доску и расписание для «${initialActivity.title}».`
+              : "Выберите доску, активность и задайте её расписание."}
         </p>
         <label>
           Доска
           <select
             required
             value={boardId}
-            disabled={busy}
+            disabled={busy || !!membership}
             onChange={(e) => chooseBoard(e.target.value)}
           >
             <option value="" disabled>
@@ -386,7 +569,10 @@ export function AddActivityForm({
             </option>
             {data.boards.map((item) => {
               const added = data.memberships.some(
-                (m) => m.boardId === item.id && m.activityId === initialActivityId,
+                (m) =>
+                  m.boardId === item.id &&
+                  m.activityId === fixedActivityId &&
+                  m.id !== membership?.id,
               );
               return (
                 <option key={item.id} value={item.id} disabled={added}>
@@ -533,7 +719,9 @@ export function AddActivityForm({
           </label>
         )}
         <p className="field-hint">
-          Прогресс считается с даты начала, отдельно для этой доски.
+          {membership
+            ? "Настройки изменятся только на этой доске. Сохранённые отметки не удаляются; статистика учитывает новое расписание и дату начала."
+            : "Прогресс считается с даты начала, отдельно для этой доски."}
         </p>
         <footer className="modal-footer">
           <button className="button secondary" type="button" onClick={close}>
@@ -550,7 +738,11 @@ export function AddActivityForm({
             }
             className="button primary"
           >
-            {busy ? "Добавляем…" : "Добавить на доску"}
+            {busy
+              ? "Сохраняем…"
+              : membership
+                ? "Сохранить настройки"
+                : "Добавить на доску"}
           </button>
         </footer>
       </form>

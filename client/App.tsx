@@ -15,6 +15,7 @@ import {
   LogOut,
   Menu,
   Plus,
+  Pencil,
   Search,
   Settings2,
   Sparkles,
@@ -50,13 +51,21 @@ import {
 } from "./ui";
 import { ActivityForm, AddActivityForm, BoardForm } from "./forms";
 
-type View = "board" | "activities" | "stats";
+type View = "board" | "activities" | "stats" | "activity";
 type Dialog =
-  "new-board" | "edit-board" | "new-activity" | "add-activity" | "about" | null;
+  | "new-board"
+  | "edit-board"
+  | "new-activity"
+  | "add-activity"
+  | "edit-membership"
+  | "about"
+  | null;
 const getView = (): View =>
-  ["activities", "stats"].includes(location.hash.slice(1))
-    ? (location.hash.slice(1) as View)
-    : "board";
+  location.hash.startsWith("#activity/")
+    ? "activity"
+    : ["activities", "stats"].includes(location.hash.slice(1))
+      ? (location.hash.slice(1) as View)
+      : "board";
 const clampDate = (date: string, board: Board) =>
   date < board.startDate
     ? board.startDate
@@ -191,6 +200,8 @@ function ActivityRow({
   mutate,
   expanded,
   toggleExpanded,
+  editPlacement,
+  editActivity,
 }: {
   activity: Activity;
   membership: BoardActivity;
@@ -201,6 +212,8 @@ function ActivityRow({
   mutate: (path: string, method: string, body: unknown) => Promise<boolean>;
   expanded: boolean;
   toggleExpanded: () => void;
+  editPlacement: () => void;
+  editActivity: () => void;
 }) {
   const stats = activityStats(board, membership, today);
   const entry = membership.progress[date];
@@ -262,6 +275,15 @@ function ActivityRow({
           <span>{stats.currentStreak}</span>
         </span>
         <button
+          className="icon-button activity-settings"
+          onClick={editPlacement}
+          disabled={busy}
+          aria-label={`Настройки на этой доске: ${activity.title}`}
+          title="Настройки на этой доске"
+        >
+          <Settings2 size={17} />
+        </button>
+        <button
           className="icon-button expand-button"
           onClick={toggleExpanded}
           aria-label={`${expanded ? "Свернуть" : "Подробнее"}: ${activity.title}`}
@@ -273,6 +295,24 @@ function ActivityRow({
       </div>
       {expanded && (
         <div className="activity-details" id={`details-${membership.id}`}>
+          <div className="activity-edit-actions">
+            <button
+              className="text-button"
+              onClick={editPlacement}
+              disabled={busy}
+            >
+              <Settings2 size={16} />
+              Настройки на этой доске
+            </button>
+            <button
+              className="text-button"
+              onClick={editActivity}
+              disabled={busy}
+            >
+              <Pencil size={16} />
+              Редактировать активность
+            </button>
+          </div>
           <p className="activity-description">
             {activity.description || "У этой активности пока нет описания."}
           </p>
@@ -344,6 +384,11 @@ export default function App() {
   const [sort, setSort] = useState("order");
   const [expanded, setExpanded] = useState<string[]>(["december-morning"]);
   const [initialActivityId, setInitialActivityId] = useState<string>();
+  const [editingActivityId, setEditingActivityId] = useState(() =>
+    location.hash.startsWith("#activity/") ? location.hash.slice(10) : "",
+  );
+  const [editingMembershipId, setEditingMembershipId] = useState("");
+  const editorReturnView = useRef<"board" | "activities">("activities");
 
   const load = useCallback(async () => {
     setError("");
@@ -368,6 +413,10 @@ export default function App() {
   useEffect(() => {
     const handler = () => {
       setView(getView());
+      setEditingActivityId(
+        location.hash.startsWith("#activity/") ? location.hash.slice(10) : "",
+      );
+      setError("");
       setSearch("");
     };
     window.addEventListener("hashchange", handler);
@@ -381,7 +430,8 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [mobileNav]);
-  const navigate = (next: View) => {
+  const navigate = (next: Exclude<View, "activity">) => {
+    setError("");
     setView(next);
     location.hash = next;
     setSearch("");
@@ -441,6 +491,12 @@ export default function App() {
       </div>
     );
   const { data, today } = snapshot;
+  const editingActivity = data.activities.find(
+    (a) => a.id === editingActivityId,
+  );
+  const editingMembership = data.memberships.find(
+    (m) => m.id === editingMembershipId,
+  );
   const board = data.boards.find((b) => b.id === boardId) ?? data.boards[0];
   const memberships = data.memberships.filter((m) => m.boardId === board?.id);
   const stats = board ? boardStats(board, data.memberships, today) : null;
@@ -491,6 +547,15 @@ export default function App() {
     setInitialActivityId(activityId);
     openDialog("add-activity");
   };
+  const editActivity = (activityId: string) => {
+    editorReturnView.current = view === "board" ? "board" : "activities";
+    setEditingActivityId(activityId);
+    setError("");
+    setDialog(null);
+    setMobileNav(false);
+    setView("activity");
+    location.hash = `activity/${activityId}`;
+  };
   const dayLabel = date
     ? formatDate(date, { weekday: "long", day: "numeric", month: "long" })
     : "";
@@ -526,7 +591,9 @@ export default function App() {
               <span className="nav-count">{data.boards.length}</span>
             </button>
             <button
-              className={view === "activities" ? "active" : ""}
+              className={
+                view === "activities" || view === "activity" ? "active" : ""
+              }
               onClick={() => navigate("activities")}
             >
               <Layers size={19} />
@@ -631,7 +698,9 @@ export default function App() {
                   ? "Мои доски"
                   : view === "activities"
                     ? "Все активности"
-                    : "Статистика"}
+                    : view === "activity"
+                      ? "Редактирование активности"
+                      : "Статистика"}
               </strong>
             </div>
             <div className="topbar-right">
@@ -919,15 +988,22 @@ export default function App() {
                     {rows.map((membership) => (
                       <ActivityRow
                         key={membership.id}
-                        activity={data.activities.find(
-                          (a) => a.id === membership.activityId,
-                        )!}
+                        activity={
+                          data.activities.find(
+                            (a) => a.id === membership.activityId,
+                          )!
+                        }
                         membership={membership}
                         board={board}
                         date={date}
                         today={today}
                         busy={busy}
                         mutate={mutate}
+                        editPlacement={() => {
+                          setEditingMembershipId(membership.id);
+                          openDialog("edit-membership");
+                        }}
+                        editActivity={() => editActivity(membership.activityId)}
                         expanded={expanded.includes(membership.id)}
                         toggleExpanded={() =>
                           setExpanded((current) =>
@@ -1036,6 +1112,13 @@ export default function App() {
                           </div>
                           <h2>{activity.title}</h2>
                           <p>{activity.description}</p>
+                          <button
+                            className="text-button library-edit"
+                            onClick={() => editActivity(activity.id)}
+                          >
+                            <Pencil size={16} />
+                            Редактировать
+                          </button>
                           <div className="library-card-bottom">
                             <span>
                               {activity.kind === "composite"
@@ -1083,6 +1166,49 @@ export default function App() {
                     ? "Нажмите «На доску», затем выберите доску и расписание для активности."
                     : "Создайте доску, чтобы добавить в неё активности."}
                 </p>
+              </>
+            )}
+            {view === "activity" && (
+              <>
+                <div className="page-heading">
+                  <div>
+                    <span className="eyebrow">ВАША КОЛЛЕКЦИЯ</span>
+                    <h1>Редактировать активность</h1>
+                    <p>{editingActivity?.title ?? "Активность не найдена"}</p>
+                  </div>
+                  <button
+                    className="button secondary"
+                    onClick={() => navigate(editorReturnView.current)}
+                  >
+                    <ChevronLeft size={17} />
+                    {editorReturnView.current === "board"
+                      ? "Назад к доске"
+                      : "Ко всем активностям"}
+                  </button>
+                </div>
+                {editingActivity ? (
+                  <section className="activity-editor-panel">
+                    <ActivityForm
+                      key={editingActivity.id}
+                      activity={editingActivity}
+                      standalone
+                      hasProgress={data.memberships.some(
+                        (m) =>
+                          m.activityId === editingActivity.id &&
+                          Object.keys(m.progress).length > 0,
+                      )}
+                      submit={mutate}
+                      busy={busy}
+                      close={() => navigate(editorReturnView.current)}
+                    />
+                  </section>
+                ) : (
+                  <div className="empty-state">
+                    <p>
+                      Проверьте ссылку или выберите активность в библиотеке.
+                    </p>
+                  </div>
+                )}
               </>
             )}
             {view === "stats" && (
@@ -1138,6 +1264,18 @@ export default function App() {
             initialBoardId={view === "board" ? board.id : undefined}
             today={today}
             initialActivityId={initialActivityId}
+            submit={mutate}
+            busy={busy}
+            close={() => setDialog(null)}
+            create={() => openDialog("new-activity")}
+          />
+        )}
+        {dialog === "edit-membership" && editingMembership && (
+          <AddActivityForm
+            key={editingMembership.id}
+            data={data}
+            membership={editingMembership}
+            today={today}
             submit={mutate}
             busy={busy}
             close={() => setDialog(null)}

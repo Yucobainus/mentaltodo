@@ -8,7 +8,7 @@ import type { Server } from "node:http";
 import { createApp } from "../server/app.js";
 import { createSeed } from "../server/seed.js";
 import { JsonStore } from "../server/store.js";
-import type { Bootstrap } from "../shared/types.js";
+import type { Activity, Bootstrap } from "../shared/types.js";
 
 let directory: string;
 let file: string;
@@ -216,4 +216,270 @@ test("unknown endpoints and cross-origin writes return structured errors", async
     body: JSON.stringify({ content: "Unwanted change" }),
   });
   assert.equal(response.status, 403);
+});
+
+async function editingFixture() {
+  const created = await api("/activities", "POST", {
+    title: "Уборка",
+    category: "Личное",
+    icon: "leaf",
+    kind: "composite",
+    subtasks: [{ title: "Вымыть полы" }, { title: "Пропылесосить" }],
+    content: "Заметка",
+  });
+  assert.equal(created.status, 201);
+  const activity = ((await created.json()) as Bootstrap).data.activities.at(
+    -1,
+  )!;
+  const memberships = [];
+  for (const title of ["Первая", "Вторая"]) {
+    const boardResponse = await api("/boards", "POST", {
+      title,
+      startDate: "2026-12-01",
+      endDate: "2026-12-31",
+    });
+    const board = ((await boardResponse.json()) as Bootstrap).data.boards.at(
+      -1,
+    )!;
+    const response = await api(`/boards/${board.id}/activities`, "POST", {
+      activityId: activity.id,
+      addedAt: "2026-12-01",
+      schedule: { type: "daily", days: [], dates: [] },
+    });
+    memberships.push(
+      ((await response.json()) as Bootstrap).data.memberships.at(-1)!,
+    );
+  }
+  await api(`/memberships/${memberships[0].id}/progress`, "PUT", {
+    date: "2026-12-03",
+    completedSubtasks: [activity.subtasks[0].id],
+  });
+  await api(`/memberships/${memberships[1].id}/progress`, "PUT", {
+    date: "2026-12-04",
+    done: true,
+  });
+  return {
+    activity,
+    memberships: memberships.map(
+      (m) => store.read().memberships.find((item) => item.id === m.id)!,
+    ),
+  };
+}
+function activityInput(activity: Activity) {
+  const { id: _id, ...input } = activity;
+  return input;
+}
+
+test("editing an activity preserves step identities and marks when renaming and reordering", async () => {
+  const { activity, memberships } = await editingFixture();
+  const response = await api(`/activities/${activity.id}`, "PATCH", {
+    ...activityInput(activity),
+    title: "Уборка дома",
+    content: "Обновлённая заметка",
+    subtasks: [...activity.subtasks]
+      .reverse()
+      .map((s) => ({ ...s, title: s.title + "!" })),
+  });
+  assert.equal(response.status, 200);
+  const { data } = (await response.json()) as Bootstrap;
+  const updated = data.activities.find((a) => a.id === activity.id)!;
+  assert.equal(updated.title, "Уборка дома");
+  assert.equal(updated.content, "Обновлённая заметка");
+  assert.deepEqual(
+    updated.subtasks.map((s) => s.id),
+    activity.subtasks.map((s) => s.id).reverse(),
+  );
+  for (const membership of memberships)
+    assert.deepEqual(
+      data.memberships.find((m) => m.id === membership.id)!.progress,
+      membership.progress,
+    );
+});
+
+test("structural edits require explicit confirmation and recalculate progress on every board", async () => {
+  const { activity, memberships } = await editingFixture();
+  const input = {
+    ...activityInput(activity),
+    subtasks: [...activity.subtasks, { title: "Помыть посуду" }],
+  };
+  assert.equal(
+    (await api(`/activities/${activity.id}`, "PATCH", input)).status,
+    409,
+  );
+  assert.deepEqual(
+    store.read().activities.find((a) => a.id === activity.id),
+    activity,
+  );
+  const response = await api(`/activities/${activity.id}`, "PATCH", {
+    ...input,
+    confirmProgressChange: true,
+  });
+  assert.equal(response.status, 200);
+  const { data } = (await response.json()) as Bootstrap;
+  const updated = data.activities.find((a) => a.id === activity.id)!;
+  assert.equal(updated.subtasks.length, 3);
+  assert.ok(updated.subtasks[2].id);
+  assert.equal(
+    data.memberships.find((m) => m.id === memberships[0].id)!.progress[
+      "2026-12-03"
+    ].value,
+    1 / 3,
+  );
+  assert.equal(
+    data.memberships.find((m) => m.id === memberships[1].id)!.progress[
+      "2026-12-04"
+    ].value,
+    2 / 3,
+  );
+  const removal = await api(`/activities/${activity.id}`, "PATCH", {
+    ...activityInput(updated),
+    subtasks: [updated.subtasks[1]],
+    confirmProgressChange: true,
+  });
+  assert.equal(removal.status, 200);
+  const next = ((await removal.json()) as Bootstrap).data;
+  assert.equal(
+    next.memberships.find((m) => m.id === memberships[0].id)!.progress[
+      "2026-12-03"
+    ],
+    undefined,
+  );
+  assert.deepEqual(
+    next.memberships.find((m) => m.id === memberships[1].id)!.progress[
+      "2026-12-04"
+    ],
+    { value: 1, completedSubtasks: [updated.subtasks[1].id] },
+  );
+});
+
+test("type conversions keep completed days and require acknowledgement for partial days", async () => {
+  const { activity, memberships } = await editingFixture();
+  const simple = { ...activityInput(activity), kind: "simple", subtasks: [] };
+  assert.equal(
+    (await api(`/activities/${activity.id}`, "PATCH", simple)).status,
+    409,
+  );
+  const response = await api(`/activities/${activity.id}`, "PATCH", {
+    ...simple,
+    confirmProgressChange: true,
+  });
+  assert.equal(response.status, 200);
+  const data = ((await response.json()) as Bootstrap).data;
+  assert.deepEqual(
+    data.memberships.find((m) => m.id === memberships[0].id)!.progress,
+    {},
+  );
+  assert.deepEqual(
+    data.memberships.find((m) => m.id === memberships[1].id)!.progress[
+      "2026-12-04"
+    ],
+    { value: 1, completedSubtasks: [] },
+  );
+  const composite = await api(`/activities/${activity.id}`, "PATCH", {
+    ...simple,
+    kind: "composite",
+    subtasks: [{ title: "Первый" }, { title: "Второй" }],
+    confirmProgressChange: true,
+  });
+  assert.equal(composite.status, 200);
+  const restored = ((await composite.json()) as Bootstrap).data;
+  const updated = restored.activities.find((a) => a.id === activity.id)!;
+  assert.deepEqual(
+    restored.memberships.find((m) => m.id === memberships[1].id)!.progress[
+      "2026-12-04"
+    ],
+    { value: 1, completedSubtasks: updated.subtasks.map((s) => s.id) },
+  );
+});
+
+test("activity editing rejects foreign, duplicate, and empty step identifiers atomically", async () => {
+  const { activity } = await editingFixture();
+  for (const subtasks of [
+    [{ id: "unknown", title: "Чужой" }],
+    [{ id: "", title: "Пустой" }],
+    [activity.subtasks[0], activity.subtasks[0]],
+  ]) {
+    assert.equal(
+      (
+        await api(`/activities/${activity.id}`, "PATCH", {
+          ...activityInput(activity),
+          subtasks,
+          confirmProgressChange: true,
+        })
+      ).status,
+      400,
+    );
+    assert.deepEqual(
+      store.read().activities.find((a) => a.id === activity.id),
+      activity,
+    );
+  }
+  assert.equal(
+    (await api("/activities/missing", "PATCH", activityInput(activity))).status,
+    404,
+  );
+  assert.equal(
+    (
+      await fetch(`${base}/activities/${activity.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(activityInput(activity)),
+      })
+    ).status,
+    401,
+  );
+});
+
+test("membership settings affect only one board and retain historical progress", async () => {
+  const { activity, memberships } = await editingFixture();
+  const response = await api(`/memberships/${memberships[0].id}`, "PATCH", {
+    addedAt: "2026-12-04",
+    schedule: { type: "weekly", days: [5], dates: [] },
+    boardId: memberships[1].boardId,
+  });
+  assert.equal(response.status, 200);
+  const data = ((await response.json()) as Bootstrap).data;
+  const updated = data.memberships.find((m) => m.id === memberships[0].id)!;
+  assert.equal(updated.activityId, activity.id);
+  assert.equal(updated.boardId, memberships[0].boardId);
+  assert.equal(updated.addedAt, "2026-12-04");
+  assert.deepEqual(updated.progress, memberships[0].progress);
+  assert.deepEqual(updated.schedule.days, [5]);
+  assert.deepEqual(
+    data.memberships.find((m) => m.id === memberships[1].id),
+    memberships[1],
+  );
+  for (const input of [
+    { addedAt: "2027-01-01", schedule: updated.schedule },
+    {
+      addedAt: "2026-12-04",
+      schedule: { type: "weekly", days: [7], dates: [] },
+    },
+  ])
+    assert.equal(
+      (await api(`/memberships/${updated.id}`, "PATCH", input)).status,
+      400,
+    );
+  assert.equal(
+    (
+      await api("/memberships/missing", "PATCH", {
+        addedAt: updated.addedAt,
+        schedule: updated.schedule,
+      })
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await fetch(`${base}/memberships/${updated.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          addedAt: updated.addedAt,
+          schedule: updated.schedule,
+        }),
+      })
+    ).status,
+    401,
+  );
 });

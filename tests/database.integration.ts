@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -47,7 +47,8 @@ test("real PostgreSQL authentication, sessions, isolation, and concurrent writes
     cookieB = "",
     userA = "",
     boardId = "",
-    onceMembershipId = "";
+    onceMembershipId = "",
+    timedMembershipId = "";
   const board = {
     title: "Private integration board",
     description: "",
@@ -308,6 +309,74 @@ test("real PostgreSQL authentication, sessions, isolation, and concurrent writes
       },
     );
     await t.test(
+      "time sessions persist with idempotent concurrent saves and ownership checks",
+      async () => {
+        const created = await call(
+          "/activities",
+          "POST",
+          {
+            title: "Timed QA",
+            category: "Личное",
+            icon: "book",
+            kind: "timed",
+            targetSeconds: 3600,
+          },
+          cookieA,
+        );
+        assert.equal(created.status, 201);
+        const activity = (
+          (await created.json()) as Bootstrap
+        ).data.activities.at(-1)!;
+        const attached = await call(
+          `/boards/${boardId}/activities`,
+          "POST",
+          {
+            activityId: activity.id,
+            addedAt: "2026-12-01",
+            schedule: { type: "daily", days: [], dates: [] },
+          },
+          cookieA,
+        );
+        assert.equal(attached.status, 201);
+        timedMembershipId = (
+          (await attached.json()) as Bootstrap
+        ).data.memberships.at(-1)!.id;
+        const body = {
+          id: randomUUID(),
+          source: "pomodoro",
+          durations: [{ date: "2026-12-02", durationMs: 1500_000 }],
+        };
+        const responses = await Promise.all(
+          Array.from({ length: 3 }, () =>
+            call(
+              `/memberships/${timedMembershipId}/time-sessions`,
+              "POST",
+              body,
+              cookieA,
+            ),
+          ),
+        );
+        assert.equal(
+          responses.filter((response) => response.status === 201).length,
+          1,
+        );
+        assert.ok(
+          responses.every((response) => [200, 201].includes(response.status)),
+        );
+        assert.equal(
+          (
+            await call(
+              `/memberships/${timedMembershipId}/time-sessions`,
+              "POST",
+              { ...body, id: randomUUID() },
+              cookieB,
+            )
+          ).status,
+          404,
+        );
+      },
+    );
+    await t.test(
       "sessions and data survive recreation of the auth instance and database pool",
       async () => {
         const reopenedPool = createPool(config.DATABASE_URL);
@@ -329,6 +398,14 @@ test("real PostgreSQL authentication, sessions, isolation, and concurrent writes
           );
           assert.equal(checklist.onceProgress!["2026-12-02"].value, 0.5);
           assert.deepEqual(checklist.progress, {});
+          const timed = restored.memberships.find(
+            (m) => m.id === timedMembershipId,
+          )!;
+          assert.equal(timed.timeSessions!.length, 1);
+          assert.equal(
+            timed.timeSessions![0].durations[0].durationMs,
+            1500_000,
+          );
         } finally {
           await reopenedPool.end();
         }

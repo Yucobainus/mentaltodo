@@ -13,7 +13,8 @@ export interface Activity {
   description: string;
   category: Category;
   icon: ActivityIcon;
-  kind: "simple" | "composite";
+  kind: "simple" | "composite" | "timed";
+  targetSeconds?: number;
   subtasks: { id: string; title: string }[];
   content: string;
 }
@@ -35,6 +36,15 @@ export interface ProgressEntry {
   completedSubtasks: string[];
 }
 export type CompletionMode = "repeating" | "once";
+export interface TimeDuration {
+  date: DateKey;
+  durationMs: number;
+}
+export interface TimeSession {
+  id: string;
+  source: "stopwatch" | "pomodoro";
+  durations: TimeDuration[];
+}
 export interface BoardActivity {
   id: string;
   boardId: string;
@@ -44,6 +54,9 @@ export interface BoardActivity {
   mode?: CompletionMode;
   progress: Record<DateKey, ProgressEntry>;
   onceProgress?: Record<DateKey, ProgressEntry>;
+  tracking?: "time";
+  targetSeconds?: number;
+  timeSessions?: TimeSession[];
 }
 export interface AppData {
   version: 1;
@@ -68,4 +81,6 @@ export interface ActivityStats {
   bestStreak: number;
   currentStreak: number;
   missed: number;
+  trackedMs?: number;
+  targetMs?: number;
 }

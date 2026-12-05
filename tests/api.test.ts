@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -9,6 +10,7 @@ import { createApp } from "../server/app.js";
 import { createSeed } from "../server/seed.js";
 import { JsonStore } from "../server/store.js";
 import type { Activity, Bootstrap } from "../shared/types.js";
+import { activityStats } from "../shared/stats.js";
 
 let directory: string;
 let file: string;
@@ -482,4 +484,243 @@ test("membership settings affect only one board and retain historical progress",
     ).status,
     401,
   );
+});
+
+async function timeFixture() {
+  const created = await api("/activities", "POST", {
+    title: "Чтение",
+    category: "Развитие",
+    icon: "book",
+    kind: "timed",
+    targetSeconds: 3600,
+  });
+  assert.equal(created.status, 201);
+  const activity = ((await created.json()) as Bootstrap).data.activities.at(
+    -1,
+  )!;
+  const members = [];
+  for (const title of ["Чтение 1", "Чтение 2"]) {
+    const boardResponse = await api("/boards", "POST", {
+      title,
+      startDate: "2026-12-01",
+      endDate: "2026-12-10",
+    });
+    const board = ((await boardResponse.json()) as Bootstrap).data.boards.at(
+      -1,
+    )!;
+    const response = await api(`/boards/${board.id}/activities`, "POST", {
+      activityId: activity.id,
+      addedAt: "2026-12-01",
+      schedule: { type: "daily", days: [], dates: [] },
+    });
+    assert.equal(response.status, 201);
+    members.push(
+      ((await response.json()) as Bootstrap).data.memberships.at(-1)!,
+    );
+  }
+  return { activity, members };
+}
+test("time sessions add small durations and retries are idempotent even after allocation changes", async () => {
+  const { members } = await timeFixture();
+  const input = {
+    id: randomUUID(),
+    source: "stopwatch",
+    durations: [
+      { date: "2026-12-02", durationMs: 1800_000 },
+      { date: "2026-12-01", durationMs: 250 },
+    ],
+  };
+  assert.equal(
+    (await api(`/memberships/${members[0].id}/time-sessions`, "POST", input))
+      .status,
+    201,
+  );
+  assert.equal(
+    (
+      await api(`/memberships/${members[0].id}/time-sessions`, "POST", {
+        ...input,
+        durations: [...input.durations].reverse(),
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await api(`/memberships/${members[1].id}/time-sessions`, "POST", input))
+      .status,
+    409,
+  );
+  assert.equal(
+    (
+      await api(`/memberships/${members[0].id}/time-sessions`, "POST", {
+        ...input,
+        source: "pomodoro",
+      })
+    ).status,
+    409,
+  );
+  const data = store.read();
+  const m = data.memberships.find((m) => m.id === members[0].id)!;
+  assert.equal(m.timeSessions!.length, 1);
+  const result = activityStats(
+    data.boards.find((b) => b.id === m.boardId)!,
+    m,
+    "2026-12-04",
+  );
+  assert.equal(result.trackedMs, 1800_250);
+  assert.equal(result.targetMs, 10 * 3600_000);
+  assert.deepEqual(
+    data.memberships.find((m) => m.id === members[1].id)!.timeSessions,
+    [],
+  );
+  const reopened = new JsonStore(file);
+  await reopened.initialize(() => {
+    throw new Error("Must persist");
+  });
+  assert.deepEqual(
+    reopened.read().memberships.find((m) => m.id === members[0].id)!
+      .timeSessions,
+    m.timeSessions,
+  );
+});
+
+test("time input validates ownership, types, dates, duration bounds and goals", async () => {
+  const { activity, members } = await timeFixture();
+  const body = {
+    id: randomUUID(),
+    source: "stopwatch",
+    durations: [{ date: "2026-12-02", durationMs: 1000 }],
+  };
+  assert.equal(
+    (await api("/memberships/missing/time-sessions", "POST", body)).status,
+    404,
+  );
+  assert.equal(
+    (await api("/memberships/december-reading/time-sessions", "POST", body))
+      .status,
+    400,
+  );
+  assert.equal(
+    (
+      await fetch(`${base}/memberships/${members[0].id}/time-sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      })
+    ).status,
+    401,
+  );
+  for (const durations of [
+    [{ date: "2026-12-05", durationMs: 1000 }],
+    [{ date: "2026-11-30", durationMs: 1000 }],
+    [{ date: "2026-02-31", durationMs: 1000 }],
+    [{ date: "2026-12-02", durationMs: 0 }],
+    [{ date: "2026-12-02", durationMs: 86_400_001 }],
+    [body.durations[0], body.durations[0]],
+  ])
+    assert.equal(
+      (
+        await api(`/memberships/${members[0].id}/time-sessions`, "POST", {
+          ...body,
+          durations,
+        })
+      ).status,
+      400,
+    );
+  assert.equal(
+    (
+      await api(`/memberships/${members[0].id}/progress`, "PUT", {
+        date: "2026-12-02",
+        done: true,
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await api("/activities", "POST", {
+        title: "Нет цели",
+        category: "Личное",
+        icon: "book",
+        kind: "timed",
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await api(`/memberships/${members[0].id}`, "PATCH", {
+        addedAt: "2026-12-01",
+        schedule: members[0].schedule,
+        targetSeconds: 0,
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    store.read().activities.find((a) => a.id === activity.id)!.kind,
+    "timed",
+  );
+});
+
+test("changing a time goal or activity type preserves sessions and board-specific targets", async () => {
+  const { activity, members } = await timeFixture();
+  const input = {
+    id: randomUUID(),
+    source: "pomodoro",
+    durations: [{ date: "2026-12-03", durationMs: 1800_000 }],
+  };
+  await api(`/memberships/${members[0].id}/time-sessions`, "POST", input);
+  const settings = {
+    schedule: { type: "weekly", days: [2], dates: [] },
+    addedAt: "2026-12-01",
+    targetSeconds: 1800,
+  };
+  assert.equal(
+    (await api(`/memberships/${members[0].id}`, "PATCH", settings)).status,
+    200,
+  );
+  let data = store.read();
+  let m = data.memberships.find((m) => m.id === members[0].id)!;
+  assert.equal(
+    activityStats(data.boards.find((b) => b.id === m.boardId)!, m, "2026-12-04")
+      .percent,
+    50,
+  );
+  assert.equal(
+    data.memberships.find((m) => m.id === members[1].id)!.targetSeconds,
+    3600,
+  );
+  const simple = { ...activityInput(activity), kind: "simple", subtasks: [] };
+  assert.equal(
+    (await api(`/activities/${activity.id}`, "PATCH", simple)).status,
+    409,
+  );
+  assert.equal(
+    (
+      await api(`/activities/${activity.id}`, "PATCH", {
+        ...simple,
+        confirmProgressChange: true,
+      })
+    ).status,
+    200,
+  );
+  data = store.read();
+  m = data.memberships.find((m) => m.id === members[0].id)!;
+  assert.equal(m.tracking, undefined);
+  assert.equal(m.timeSessions!.length, 1);
+  assert.equal(
+    (
+      await api(`/activities/${activity.id}`, "PATCH", {
+        ...activityInput(activity),
+        targetSeconds: 7200,
+        confirmProgressChange: true,
+      })
+    ).status,
+    200,
+  );
+  data = store.read();
+  m = data.memberships.find((m) => m.id === members[0].id)!;
+  assert.equal(m.tracking, "time");
+  assert.equal(m.targetSeconds, 1800);
+  assert.equal(m.timeSessions!.length, 1);
 });

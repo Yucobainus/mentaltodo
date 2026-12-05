@@ -32,7 +32,8 @@ export function ActivityGlyph({
     </span>
   );
 }
-export const percent = (value: number) => `${Math.round(value)}%`;
+export const percent = (value: number) =>
+  value > 0 && value < 1 ? "<1%" : `${Math.round(value)}%`;
 export const number = (value: number) =>
   new Intl.NumberFormat("ru", { maximumFractionDigits: 1 }).format(value);
 export const formatDate = (
@@ -78,7 +79,7 @@ export function ProgressBar({
       className={`progress-track ${className}`}
       role="progressbar"
       aria-label={label}
-      aria-valuenow={Math.round(value)}
+      aria-valuenow={Math.round(Math.min(100, Math.max(0, value)))}
       aria-valuemin={0}
       aria-valuemax={100}
     >

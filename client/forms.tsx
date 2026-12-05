@@ -157,6 +157,9 @@ export function ActivityForm({
   const [kind, setKind] = useState<Activity["kind"]>(
     activity?.kind ?? "simple",
   );
+  const [targetMinutes, setTargetMinutes] = useState(
+    (activity?.targetSeconds ?? 3600) / 60,
+  );
   const [subtasks, setSubtasks] = useState("");
   const [steps, setSteps] = useState<
     { id?: string; title: string; key: string }[]
@@ -191,6 +194,9 @@ export function ActivityForm({
           category,
           icon,
           kind,
+          ...(kind === "timed"
+            ? { targetSeconds: Math.round(targetMinutes * 60) }
+            : {}),
           subtasks:
             kind === "composite"
               ? activity
@@ -281,8 +287,27 @@ export function ActivityForm({
         >
           <option value="simple">Простая — одна отметка</option>
           <option value="composite">Составная — несколько шагов</option>
+          <option value="timed">С учётом времени</option>
         </select>
       </label>
+      {kind === "timed" && (
+        <label>
+          Цель по умолчанию, минут
+          <input
+            type="number"
+            required
+            min={1}
+            max={1440}
+            step={1}
+            value={targetMinutes}
+            onChange={(e) => setTargetMinutes(Number(e.target.value))}
+          />
+          <span className="field-hint">
+            Цель одного выполнения. При добавлении на доску её можно изменить.
+            Любое рабочее время идёт в общий зачёт.
+          </span>
+        </label>
+      )}
       {kind === "composite" && activity && (
         <fieldset className="step-editor">
           <legend>Шаги активности</legend>
@@ -381,12 +406,18 @@ export function ActivityForm({
       {needsConfirmation && (
         <div className="progress-change-notice">
           <p>
-            Изменение типа, добавление или удаление шагов пересчитает прогресс
-            на всех досках. Удалённые шаги перестанут учитываться; новые
-            начнутся невыполненными. При переходе к простой активности частично
-            выполненные дни станут невыполненными, полностью выполненные
-            сохранятся. При переходе к составной ранее выполненные дни получат
-            все шаги.
+            {kind === "timed" || activity?.kind === "timed" ? (
+              "Смена типа изменит способ расчёта прогресса на всех досках. Сессии времени не удаляются и снова доступны при возврате к учёту времени; отметки других типов не превращаются во время."
+            ) : (
+              <>
+                Изменение типа, добавление или удаление шагов пересчитает
+                прогресс на всех досках. Удалённые шаги перестанут учитываться;
+                новые начнутся невыполненными. При переходе к простой активности
+                частично выполненные дни станут невыполненными, полностью
+                выполненные сохранятся. При переходе к составной ранее
+                выполненные дни получат все шаги.
+              </>
+            )}
           </p>
           <label className="confirmation-check">
             <input
@@ -406,6 +437,10 @@ export function ActivityForm({
           disabled={
             busy ||
             !title.trim() ||
+            (kind === "timed" &&
+              (!Number.isFinite(targetMinutes) ||
+                targetMinutes < 1 ||
+                targetMinutes > 1440)) ||
             (needsConfirmation && !confirmed) ||
             (kind === "composite" &&
               (activity
@@ -473,6 +508,10 @@ export function AddActivityForm({
   const [activityId, setActivityId] = useState(
     fixedActivityId ?? available[0]?.id ?? "",
   );
+  const selectedActivity = data.activities.find((a) => a.id === activityId);
+  const [targetMinutes, setTargetMinutes] = useState(
+    (membership?.targetSeconds ?? selectedActivity?.targetSeconds ?? 3600) / 60,
+  );
   const [search, setSearch] = useState("");
   const [schedule, setSchedule] = useState<Schedule>(
     membership?.schedule ?? {
@@ -489,7 +528,8 @@ export function AddActivityForm({
     !!membership &&
     mode !== (membership.mode ?? "repeating") &&
     (Object.keys(membership.progress).length > 0 ||
-      Object.keys(membership.onceProgress ?? {}).length > 0);
+      Object.keys(membership.onceProgress ?? {}).length > 0 ||
+      !!membership.timeSessions?.length);
   const [addedAt, setAddedAt] = useState(
     membership?.addedAt ??
       (board && today < board.startDate
@@ -518,8 +558,10 @@ export function AddActivityForm({
             (m) => m.boardId === next.id && m.activityId === a.id,
           ),
       );
-      if (!fixedActivityId && !nextAvailable.some((a) => a.id === activityId))
+      if (!fixedActivityId && !nextAvailable.some((a) => a.id === activityId)) {
         setActivityId(nextAvailable[0]?.id ?? "");
+        setTargetMinutes((nextAvailable[0]?.targetSeconds ?? 3600) / 60);
+      }
     }
   }
   async function save(event: FormEvent) {
@@ -543,6 +585,9 @@ export function AddActivityForm({
               : planned,
           addedAt,
           mode,
+          ...(selectedActivity?.kind === "timed"
+            ? { targetSeconds: Math.round(targetMinutes * 60) }
+            : {}),
           ...(membership ? { confirmModeChange: modeConfirmed } : {}),
         },
       )
@@ -622,7 +667,10 @@ export function AddActivityForm({
                   name="activity"
                   value={activity.id}
                   checked={activityId === activity.id}
-                  onChange={() => setActivityId(activity.id)}
+                  onChange={() => {
+                    setActivityId(activity.id);
+                    setTargetMinutes((activity.targetSeconds ?? 3600) / 60);
+                  }}
                 />
                 <ActivityGlyph icon={activity.icon} />
                 <span>
@@ -663,7 +711,27 @@ export function AddActivityForm({
             <option value="once">Однократная</option>
           </select>
         </label>
-        {mode === "once" && (
+        {selectedActivity?.kind === "timed" && (
+          <label>
+            {mode === "once"
+              ? "Общая цель на доску, минут"
+              : "Цель на запланированный день, минут"}
+            <input
+              type="number"
+              required
+              min={1}
+              max={1440}
+              step={1}
+              value={targetMinutes}
+              onChange={(e) => setTargetMinutes(Number(e.target.value))}
+            />
+            <span className="field-hint">
+              В зачёт идёт всё рабочее время в периоде активности, включая
+              небольшие сессии и время сверх дневной цели.
+            </span>
+          </label>
+        )}
+        {mode === "once" && selectedActivity?.kind !== "timed" && (
           <p className="field-hint">
             Один чек-лист на весь период доски. Выполненные шаги сохраняются
             между днями; после завершения активность не возвращается в план
@@ -760,11 +828,13 @@ export function AddActivityForm({
         {needsModeConfirmation && (
           <div className="progress-change-notice">
             <p>
-              {mode === "once"
-                ? membership?.onceProgress !== undefined
-                  ? "Сохранённый однократный чек-лист будет восстановлен. Дневные отметки останутся в истории повторяющегося режима."
-                  : "Ранее выполненные шаги будут объединены в один чек-лист. Исходные дневные отметки сохранятся для возврата к повторяющемуся режиму."
-                : "Будут восстановлены дневные отметки повторяющегося режима. Однократный чек-лист сохранится отдельно; его выполнение не переносится на каждый день."}
+              {selectedActivity?.kind === "timed"
+                ? "Сохранённое время останется. У повторяющейся активности общая цель равна цели дня × числу запланированных дней; у однократной — одной общей цели на доску."
+                : mode === "once"
+                  ? membership?.onceProgress !== undefined
+                    ? "Сохранённый однократный чек-лист будет восстановлен. Дневные отметки останутся в истории повторяющегося режима."
+                    : "Ранее выполненные шаги будут объединены в один чек-лист. Исходные дневные отметки сохранятся для возврата к повторяющемуся режиму."
+                  : "Будут восстановлены дневные отметки повторяющегося режима. Однократный чек-лист сохранится отдельно; его выполнение не переносится на каждый день."}
             </p>
             <label className="confirmation-check">
               <input
@@ -790,6 +860,10 @@ export function AddActivityForm({
               busy ||
               !board ||
               !activityId ||
+              (selectedActivity?.kind === "timed" &&
+                (!Number.isFinite(targetMinutes) ||
+                  targetMinutes < 1 ||
+                  targetMinutes > 1440)) ||
               existing.has(activityId) ||
               (needsModeConfirmation && !modeConfirmed) ||
               (mode === "repeating" &&

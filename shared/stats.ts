@@ -6,6 +6,13 @@ import type {
   ProgressEntry,
   Schedule,
 } from "./types.js";
+import {
+  isTimed,
+  targetMilliseconds,
+  timeAt,
+  timeOnDate,
+  timeThrough,
+} from "./time.js";
 
 export const toDate = (key: DateKey) => new Date(`${key}T00:00:00.000Z`);
 export const dateKey = (date: Date) => date.toISOString().slice(0, 10);
@@ -67,6 +74,15 @@ export function progressAt(
   membership: BoardActivity,
   date: DateKey,
 ): ProgressEntry | undefined {
+  if (isTimed(membership)) {
+    const duration = timeAt(board, membership, date);
+    return duration > 0
+      ? {
+          value: duration / targetMilliseconds(membership),
+          completedSubtasks: [],
+        }
+      : undefined;
+  }
   if (membership.mode !== "once") return membership.progress[date];
   const latest = onceProgressDates(board, membership)
     .filter((day) => day <= date)
@@ -78,6 +94,7 @@ export function canEditProgress(
   membership: BoardActivity,
   date: DateKey,
 ) {
+  if (isTimed(membership)) return false;
   if (!inActivityPeriod(board, membership, date)) return false;
   if (membership.mode !== "once")
     return matchesSchedule(date, membership.schedule);
@@ -90,6 +107,8 @@ export function progressOnDay(
   date: DateKey,
 ) {
   if (!inActivityPeriod(board, membership, date)) return 0;
+  if (isTimed(membership))
+    return timeOnDate(membership, date) / targetMilliseconds(membership);
   if (membership.mode !== "once")
     return matchesSchedule(date, membership.schedule)
       ? (membership.progress[date]?.value ?? 0)
@@ -112,7 +131,9 @@ export function isPlanned(
     return (
       inActivityPeriod(board, membership, date) &&
       ((progressAt(board, membership, date)?.value ?? 0) < 1 ||
-        (membership.onceProgress?.[date]?.value ?? 0) >= 1)
+        (isTimed(membership)
+          ? timeOnDate(membership, date) > 0
+          : (membership.onceProgress?.[date]?.value ?? 0) >= 1))
     );
   }
   return (
@@ -127,6 +148,54 @@ export function activityStats(
   membership: BoardActivity,
   today: DateKey,
 ): ActivityStats {
+  if (isTimed(membership)) {
+    const dates = plannedDates(board, membership);
+    const elapsed = dates.filter((date) => date <= today);
+    const goalMs = targetMilliseconds(membership);
+    const trackedMs = timeThrough(board, membership, today);
+    const targetMs = dates.length * goalMs;
+    let bestStreak = 0;
+    let running = 0;
+    if (membership.mode !== "once") {
+      for (const date of elapsed) {
+        if (timeOnDate(membership, date) >= goalMs) running++;
+        else if (date !== today) running = 0;
+        bestStreak = Math.max(bestStreak, running);
+      }
+    }
+    const start =
+      board.startDate > membership.addedAt
+        ? board.startDate
+        : membership.addedAt;
+    const period =
+      membership.mode === "once" && dates.length
+        ? dateRange(start, board.endDate)
+        : dates;
+    return {
+      planned: dates.length,
+      completed: trackedMs / goalMs,
+      percent: targetMs ? Math.min(100, (trackedMs / targetMs) * 100) : 0,
+      expectedPercent: period.length
+        ? (period.filter((date) => date <= today).length / period.length) * 100
+        : 0,
+      bestStreak,
+      currentStreak: running,
+      missed:
+        membership.mode === "once"
+          ? today > board.endDate && dates.length
+            ? Math.max(0, 1 - trackedMs / goalMs)
+            : 0
+          : elapsed
+              .filter((date) => date < today)
+              .reduce(
+                (sum, date) =>
+                  sum + Math.max(0, 1 - timeOnDate(membership, date) / goalMs),
+                0,
+              ),
+      trackedMs,
+      targetMs,
+    };
+  }
   if (membership.mode === "once") {
     const start =
       board.startDate > membership.addedAt

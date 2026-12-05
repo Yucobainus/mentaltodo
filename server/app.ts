@@ -81,7 +81,8 @@ const activityFields = z.object({
   description: z.string().trim().max(2000).default(""),
   category: z.enum(["Здоровье", "Развитие", "Забота о себе", "Личное"]),
   icon: z.enum(["book", "movement", "sun", "moon", "leaf", "code"]),
-  kind: z.enum(["simple", "composite"]),
+  kind: z.enum(["simple", "composite", "timed"]),
+  targetSeconds: z.number().int().min(1).max(86400).optional(),
   subtasks: z
     .array(
       z.object({
@@ -93,15 +94,24 @@ const activityFields = z.object({
     .default([]),
   content: z.string().max(5000).default(""),
 });
-const validActivity = (value: { kind: string; subtasks: unknown[] }) =>
-  value.kind === "simple" || value.subtasks.length > 0;
+const validActivity = (value: {
+  kind: string;
+  subtasks: unknown[];
+  targetSeconds?: number;
+}) =>
+  value.kind === "composite"
+    ? value.subtasks.length > 0
+    : value.kind !== "timed" || !!value.targetSeconds;
 const activitySchema = activityFields.refine(
   validActivity,
-  "Добавьте хотя бы один шаг",
+  "Добавьте шаги составной активности или укажите цель по времени",
 );
 const editActivitySchema = activityFields
   .extend({ confirmProgressChange: z.boolean().default(false) })
-  .refine(validActivity, "Добавьте хотя бы один шаг");
+  .refine(
+    validActivity,
+    "Добавьте шаги составной активности или укажите цель по времени",
+  );
 const completionModeSchema = z.enum(["repeating", "once"]);
 function initializeOnceProgress(
   board: Board,
@@ -266,7 +276,7 @@ export function createApp(
       if (!activity) throw new HttpError(404, "Активность не найдена");
       const seen = new Set<string>();
       const subtasks =
-        input.kind === "simple"
+        input.kind !== "composite"
           ? []
           : input.subtasks.map((step) => {
               if (
@@ -294,7 +304,8 @@ export function createApp(
         memberships.some(
           (m) =>
             Object.keys(m.progress).length ||
-            Object.keys(m.onceProgress ?? {}).length,
+            Object.keys(m.onceProgress ?? {}).length ||
+            m.timeSessions?.length,
         ) &&
         !confirmProgressChange
       )
@@ -302,7 +313,7 @@ export function createApp(
           409,
           "Изменение типа или состава шагов пересчитает прогресс на всех досках. Подтвердите изменение в редакторе.",
         );
-      if (structuralChange) {
+      if (structuralChange && input.kind !== "timed") {
         for (const membership of memberships) {
           for (const [history, keepZero] of [
             [membership.progress, false],
@@ -329,6 +340,12 @@ export function createApp(
           }
         }
       }
+      for (const membership of memberships) {
+        if (input.kind === "timed") {
+          membership.tracking = "time";
+          membership.targetSeconds ??= input.targetSeconds!;
+        } else delete membership.tracking;
+      }
       Object.assign(activity, { ...input, subtasks });
     });
     res.json(snapshot(data));
@@ -340,13 +357,19 @@ export function createApp(
         schedule: scheduleSchema,
         addedAt: dateSchema,
         mode: completionModeSchema.default("repeating"),
+        targetSeconds: z.number().int().min(1).max(86400).optional(),
       })
       .parse(req.body);
     const data = await store(res).update((draft) => {
       const board = draft.boards.find((b) => b.id === req.params.id);
       if (!board) throw new HttpError(404, "Доска не найдена");
-      if (!draft.activities.some((a) => a.id === input.activityId))
-        throw new HttpError(404, "Активность не найдена");
+      const activity = draft.activities.find((a) => a.id === input.activityId);
+      if (!activity) throw new HttpError(404, "Активность не найдена");
+      if (activity.kind !== "timed" && input.targetSeconds !== undefined)
+        throw new HttpError(
+          400,
+          "Цель по времени доступна только для активности с учётом времени",
+        );
       if (
         draft.memberships.some(
           (m) => m.boardId === board.id && m.activityId === input.activityId,
@@ -361,6 +384,13 @@ export function createApp(
         boardId: board.id,
         progress: {},
         ...(input.mode === "once" ? { onceProgress: {} } : {}),
+        ...(activity.kind === "timed"
+          ? {
+              tracking: "time" as const,
+              targetSeconds: input.targetSeconds ?? activity.targetSeconds!,
+              timeSessions: [],
+            }
+          : {}),
       });
     });
     res.status(201).json(snapshot(data));
@@ -372,6 +402,7 @@ export function createApp(
         addedAt: dateSchema,
         mode: completionModeSchema.optional(),
         confirmModeChange: z.boolean().default(false),
+        targetSeconds: z.number().int().min(1).max(86400).optional(),
       })
       .parse(req.body);
     const data = await store(res).update((draft) => {
@@ -379,20 +410,29 @@ export function createApp(
       if (!membership)
         throw new HttpError(404, "Активность на доске не найдена");
       const board = draft.boards.find((b) => b.id === membership.boardId)!;
+      const activity = draft.activities.find(
+        (a) => a.id === membership.activityId,
+      )!;
+      if (input.targetSeconds !== undefined && activity.kind !== "timed")
+        throw new HttpError(
+          400,
+          "Цель по времени доступна только для активности с учётом времени",
+        );
       if (input.addedAt < board.startDate || input.addedAt > board.endDate)
         throw new HttpError(400, "Дата добавления должна быть в периоде доски");
       const mode = input.mode ?? membership.mode ?? "repeating";
       if (
         mode !== (membership.mode ?? "repeating") &&
         (Object.keys(membership.progress).length ||
-          Object.keys(membership.onceProgress ?? {}).length) &&
+          Object.keys(membership.onceProgress ?? {}).length ||
+          membership.timeSessions?.length) &&
         !input.confirmModeChange
       )
         throw new HttpError(
           409,
           "Подтвердите смену режима выполнения в настройках активности.",
         );
-      if (mode === "once") {
+      if (mode === "once" && activity.kind !== "timed") {
         const activity = draft.activities.find(
           (a) => a.id === membership.activityId,
         )!;
@@ -404,8 +444,86 @@ export function createApp(
         addedAt: input.addedAt,
         mode,
       });
+      if (activity.kind === "timed") {
+        membership.tracking = "time";
+        membership.targetSeconds =
+          input.targetSeconds ??
+          membership.targetSeconds ??
+          activity.targetSeconds!;
+      }
     });
     res.json(snapshot(data));
+  });
+  app.post("/api/memberships/:id/time-sessions", async (req, res) => {
+    const input = z
+      .object({
+        id: z.string().uuid(),
+        source: z.enum(["stopwatch", "pomodoro"]),
+        durations: z
+          .array(
+            z.object({
+              date: dateSchema,
+              durationMs: z.number().int().min(1).max(86_400_000),
+            }),
+          )
+          .min(1)
+          .max(731),
+      })
+      .refine(
+        (value) =>
+          new Set(value.durations.map((entry) => entry.date)).size ===
+          value.durations.length,
+        "Для каждой даты передавайте одну сумму времени",
+      )
+      .parse(req.body);
+    const durations = [...input.durations].sort((a, b) =>
+      a.date.localeCompare(b.date),
+    );
+    let created = true;
+    const data = await store(res).update((draft) => {
+      for (const owner of draft.memberships) {
+        const existing = owner.timeSessions?.find(
+          (session) => session.id === input.id,
+        );
+        if (!existing) continue;
+        if (
+          owner.id !== req.params.id ||
+          existing.source !== input.source ||
+          JSON.stringify(existing.durations) !== JSON.stringify(durations)
+        )
+          throw new HttpError(
+            409,
+            "Эта сессия уже зачтена с другими параметрами. Проверьте выбранную активность.",
+          );
+        created = false;
+        return;
+      }
+      const membership = draft.memberships.find((m) => m.id === req.params.id);
+      if (!membership)
+        throw new HttpError(404, "Активность на доске не найдена");
+      const activity = draft.activities.find(
+        (a) => a.id === membership.activityId,
+      )!;
+      const board = draft.boards.find((b) => b.id === membership.boardId)!;
+      if (activity.kind !== "timed" || membership.tracking !== "time")
+        throw new HttpError(400, "Выберите активность с учётом времени");
+      for (const entry of durations) {
+        if (entry.date > clock())
+          throw new HttpError(400, "Нельзя зачесть время будущего дня");
+        if (!inActivityPeriod(board, membership, entry.date))
+          throw new HttpError(
+            400,
+            "Время сессии должно попадать в период активности на доске",
+          );
+      }
+      membership.timeSessions ??= [];
+      membership.timeSessions.push({
+        id: input.id,
+        source: input.source,
+        durations,
+      });
+    });
+    res.status(created ? 201 : 200).json(snapshot(data));
   });
   app.put("/api/memberships/:id/progress", async (req, res) => {
     const input = z
@@ -427,6 +545,11 @@ export function createApp(
       const activity = draft.activities.find(
         (a) => a.id === membership.activityId,
       )!;
+      if (activity.kind === "timed")
+        throw new HttpError(
+          400,
+          "Для этой активности сохраняйте сессии времени",
+        );
       if (input.date > clock())
         throw new HttpError(400, "Будущие дни пока нельзя отметить");
       if (

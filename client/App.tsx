@@ -21,6 +21,10 @@ import {
   Sparkles,
   Target,
   X,
+  Clock3,
+  Play,
+  Pause,
+  Square,
 } from "lucide-react";
 import type {
   Activity,
@@ -54,6 +58,14 @@ import {
   scheduleLabel,
 } from "./ui";
 import { ActivityForm, AddActivityForm, BoardForm } from "./forms";
+import { TimerWidget, useTimer, type TimerController } from "./timer";
+import { timerDurations } from "../shared/timer";
+import {
+  durationLabel,
+  isTimed,
+  targetMilliseconds,
+  timeAt,
+} from "../shared/time";
 
 type View = "board" | "activities" | "stats" | "activity";
 type Dialog =
@@ -209,6 +221,7 @@ function ActivityRow({
   toggleExpanded,
   editPlacement,
   editActivity,
+  timer,
 }: {
   activity: Activity;
   membership: BoardActivity;
@@ -221,13 +234,35 @@ function ActivityRow({
   toggleExpanded: () => void;
   editPlacement: () => void;
   editActivity: () => void;
+  timer: TimerController;
 }) {
   const stats = activityStats(board, membership, today);
   const oneTime = membership.mode === "once";
+  const timed = isTimed(membership);
+  const runningHere =
+    timer.state?.targetMembershipId === membership.id &&
+    timer.state.status !== "stopped";
+  const liveWork =
+    runningHere && timer.state
+      ? timerDurations(timer.state, Date.now()).reduce(
+          (sum, entry) =>
+            sum +
+            (oneTime
+              ? entry.date <= date &&
+                inActivityPeriod(board, membership, entry.date)
+                ? entry.durationMs
+                : 0
+              : entry.date === date
+                ? entry.durationMs
+                : 0),
+          0,
+        )
+      : 0;
   const entry = progressAt(board, membership, date);
   const value = entry?.value ?? 0;
   const scheduled = isPlanned(board, membership, date);
   const historical =
+    !timed &&
     oneTime &&
     inActivityPeriod(board, membership, date) &&
     !canEditProgress(board, membership, date);
@@ -240,19 +275,28 @@ function ActivityRow({
       className={`activity-row ${expanded ? "expanded" : ""} ${value >= 1 ? "completed-row" : ""}`}
     >
       <div className="activity-main">
-        <DayCheck
-          value={value}
-          label={`${value >= 1 ? "Отменить выполнение" : "Выполнить"}: ${activity.title}`}
-          disabled={disabled}
-          disabledReason={
-            historical
-              ? "Это история чек-листа. Измените его в последнюю дату отметки или позже."
-              : undefined
-          }
-          onChange={() => {
-            void update({ done: value < 1 });
-          }}
-        />
+        {timed ? (
+          <span
+            className="time-activity-status"
+            title="Активность с учётом времени"
+          >
+            <Clock3 size={20} />
+          </span>
+        ) : (
+          <DayCheck
+            value={value}
+            label={`${value >= 1 ? "Отменить выполнение" : "Выполнить"}: ${activity.title}`}
+            disabled={disabled}
+            disabledReason={
+              historical
+                ? "Это история чек-листа. Измените его в последнюю дату отметки или позже."
+                : undefined
+            }
+            onChange={() => {
+              void update({ done: value < 1 });
+            }}
+          />
+        )}
         <ActivityGlyph icon={activity.icon} />
         <button
           className="activity-name"
@@ -262,6 +306,13 @@ function ActivityRow({
         >
           <strong>{activity.title}</strong>
           <span>
+            {timed && (
+              <>
+                {durationLabel(timeAt(board, membership, date))} /{" "}
+                {durationLabel(targetMilliseconds(membership))}
+                <span className="meta-divider">·</span>
+              </>
+            )}
             {oneTime
               ? `Однократная${value >= 1 ? " · завершена" : ""}`
               : scheduled
@@ -350,6 +401,79 @@ function ActivityRow({
               изменяйте чек-лист в последнюю дату отметки или позже.
             </p>
           )}
+          {timed && (
+            <div className="activity-time-controls">
+              <p>
+                До цели:{" "}
+                <strong>
+                  {durationLabel(
+                    Math.max(
+                      0,
+                      targetMilliseconds(membership) -
+                        timeAt(board, membership, date) -
+                        liveWork,
+                    ),
+                  )}
+                </strong>
+              </p>
+              <p>
+                <Clock3 size={17} />
+                {oneTime ? "Всего на доске" : "За выбранный день"}:{" "}
+                <strong>
+                  {durationLabel(timeAt(board, membership, date))}
+                </strong>
+              </p>
+              <div className="activity-time-buttons">
+                {runningHere ? (
+                  <>
+                    <button
+                      className="button secondary small"
+                      onClick={
+                        timer.state?.status === "running"
+                          ? timer.pause
+                          : timer.resume
+                      }
+                    >
+                      {timer.state?.status === "running" ? (
+                        <>
+                          <Pause size={15} />
+                          Пауза
+                        </>
+                      ) : (
+                        <>
+                          <Play size={15} />
+                          Продолжить
+                        </>
+                      )}
+                    </button>
+                    <button
+                      className="button primary small"
+                      onClick={timer.stop}
+                    >
+                      <Square size={14} />
+                      Стоп
+                    </button>
+                    <span>
+                      В сессии: {durationLabel(timer.snapshot?.workMs ?? 0)}
+                    </span>
+                  </>
+                ) : (
+                  <button
+                    className="button primary small"
+                    disabled={!inActivityPeriod(board, membership, today)}
+                    onClick={() => timer.start(membership.id)}
+                  >
+                    <Play size={15} />
+                    {timer.state ? "Открыть таймер" : "Запустить таймер"}
+                  </button>
+                )}
+              </div>
+              <p className="field-hint">
+                После остановки проверьте, на какую доску зачесть время.
+                Короткие сессии и время сверх дневной цели тоже учитываются.
+              </p>
+            </div>
+          )}
           {activity.kind === "composite" && (
             <div className="subtasks">
               {activity.subtasks.map((subtask) => (
@@ -392,7 +516,13 @@ function ActivityRow({
               </span>
             )}
             <span>
-              {number(stats.completed)} из {stats.planned} выполнений
+              {timed ? (
+                `${durationLabel(stats.trackedMs ?? 0)} / ${durationLabel(stats.targetMs ?? 0)} за период`
+              ) : (
+                <>
+                  {number(stats.completed)} из {stats.planned} выполнений
+                </>
+              )}
             </span>
             <span>Категория: {activity.category}</span>
           </div>
@@ -404,6 +534,7 @@ function ActivityRow({
 
 export default function App() {
   const { user, signOut } = useAuth();
+  const timer = useTimer(user.id);
   const [snapshot, setSnapshot] = useState<Bootstrap | null>(null);
   const [view, setView] = useState<View>(getView);
   const [boardId, setBoardId] = useState("");
@@ -703,6 +834,7 @@ export default function App() {
                 className="icon-button"
                 aria-label="Выйти из аккаунта"
                 onClick={async () => {
+                  timer.pause();
                   if (!(await signOut()))
                     setError(
                       "Не удалось выйти из аккаунта. Попробуйте ещё раз.",
@@ -1033,6 +1165,7 @@ export default function App() {
                         today={today}
                         busy={busy}
                         mutate={mutate}
+                        timer={timer}
                         editPlacement={() => {
                           setEditingMembershipId(membership.id);
                           openDialog("edit-membership");
@@ -1157,7 +1290,9 @@ export default function App() {
                             <span>
                               {activity.kind === "composite"
                                 ? `${activity.subtasks.length} шага · `
-                                : ""}
+                                : activity.kind === "timed"
+                                  ? "Учёт времени · "
+                                  : ""}
                               На досках: {count}
                             </span>
                             <button
@@ -1230,7 +1365,8 @@ export default function App() {
                         (m) =>
                           m.activityId === editingActivity.id &&
                           (Object.keys(m.progress).length > 0 ||
-                            Object.keys(m.onceProgress ?? {}).length > 0),
+                            Object.keys(m.onceProgress ?? {}).length > 0 ||
+                            !!m.timeSessions?.length),
                       )}
                       submit={mutate}
                       busy={busy}
@@ -1259,6 +1395,13 @@ export default function App() {
             )}
           </main>
         </div>
+        <TimerWidget
+          timer={timer}
+          data={data}
+          busy={busy}
+          error={error}
+          submit={mutate}
+        />
         {dialog === "new-board" && (
           <BoardForm
             today={today}
@@ -1547,7 +1690,13 @@ function Statistics({
                   )}
                 </span>
                 <span>
-                  {number(result.completed)} / {result.planned}
+                  {result.trackedMs !== undefined ? (
+                    `${durationLabel(result.trackedMs)} / ${durationLabel(result.targetMs ?? 0)}`
+                  ) : (
+                    <>
+                      {number(result.completed)} / {result.planned}
+                    </>
+                  )}
                 </span>
               </div>
             );

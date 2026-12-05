@@ -274,7 +274,7 @@ export function ActivityForm({
 }
 export function AddActivityForm({
   data,
-  board,
+  initialBoardId,
   today,
   initialActivityId,
   submit,
@@ -283,7 +283,7 @@ export function AddActivityForm({
   create,
 }: {
   data: AppData;
-  board: Board;
+  initialBoardId?: string;
   today: string;
   initialActivityId?: string;
   submit: Submit;
@@ -291,12 +291,18 @@ export function AddActivityForm({
   busy: boolean;
   create: () => void;
 }) {
+  const [boardId, setBoardId] = useState(initialBoardId ?? "");
+  const board = data.boards.find((item) => item.id === boardId);
+  const initialActivity = data.activities.find((a) => a.id === initialActivityId);
   const existing = new Set(
     data.memberships
-      .filter((m) => m.boardId === board.id)
+      .filter((m) => m.boardId === board?.id)
       .map((m) => m.activityId),
   );
-  const available = data.activities.filter((a) => !existing.has(a.id));
+  const available = data.activities.filter(
+    (a) =>
+      !existing.has(a.id) && (!initialActivityId || a.id === initialActivityId),
+  );
   const [activityId, setActivityId] = useState(
     initialActivityId ?? available[0]?.id ?? "",
   );
@@ -307,15 +313,37 @@ export function AddActivityForm({
     dates: [],
   });
   const [addedAt, setAddedAt] = useState(
-    today < board.startDate
+    board && today < board.startDate
       ? board.startDate
-      : today > board.endDate
+      : board && today > board.endDate
         ? board.endDate
         : today,
   );
   const [customDates, setCustomDates] = useState("");
+  function chooseBoard(nextId: string) {
+    const next = data.boards.find((item) => item.id === nextId);
+    setBoardId(nextId);
+    if (next) {
+      setAddedAt(
+        addedAt < next.startDate
+          ? next.startDate
+          : addedAt > next.endDate
+            ? next.endDate
+            : addedAt,
+      );
+      const nextAvailable = data.activities.filter(
+        (a) =>
+          !data.memberships.some(
+            (m) => m.boardId === next.id && m.activityId === a.id,
+          ),
+      );
+      if (!initialActivityId && !nextAvailable.some((a) => a.id === activityId))
+        setActivityId(nextAvailable[0]?.id ?? "");
+    }
+  }
   async function save(event: FormEvent) {
     event.preventDefault();
+    if (!board || !activityId || existing.has(activityId)) return;
     const planned =
       schedule.type === "custom"
         ? { ...schedule, dates: customDates.split(/[\s,;]+/).filter(Boolean) }
@@ -341,17 +369,45 @@ export function AddActivityForm({
     <Modal title="Добавить на доску" onClose={close} wide>
       <form className="form-body" onSubmit={save}>
         <p className="form-intro">
-          {board.title}. Выберите активность и задайте её расписание.
+          {initialActivity
+            ? `Выберите доску и расписание для «${initialActivity.title}».`
+            : "Выберите доску, активность и задайте её расписание."}
         </p>
-        <div className="search-box">
-          <Search size={17} />
-          <input
-            aria-label="Найти в библиотеке"
-            placeholder="Найти в библиотеке"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
+        <label>
+          Доска
+          <select
+            required
+            value={boardId}
+            disabled={busy}
+            onChange={(e) => chooseBoard(e.target.value)}
+          >
+            <option value="" disabled>
+              Выберите доску
+            </option>
+            {data.boards.map((item) => {
+              const added = data.memberships.some(
+                (m) => m.boardId === item.id && m.activityId === initialActivityId,
+              );
+              return (
+                <option key={item.id} value={item.id} disabled={added}>
+                  {item.title}
+                  {added ? " — уже добавлена" : ""}
+                </option>
+              );
+            })}
+          </select>
+        </label>
+        {!initialActivity && (
+          <div className="search-box">
+            <Search size={17} />
+            <input
+              aria-label="Найти в библиотеке"
+              placeholder="Найти в библиотеке"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+        )}
         <div className="activity-picker">
           {available
             .filter((a) => a.title.toLowerCase().includes(search.toLowerCase()))
@@ -383,14 +439,16 @@ export function AddActivityForm({
             </p>
           )}
         </div>
-        <button
-          className="text-button create-inline"
-          type="button"
-          onClick={create}
-        >
-          <Plus size={17} />
-          Создать новую активность
-        </button>
+        {!initialActivity && (
+          <button
+            className="text-button create-inline"
+            type="button"
+            onClick={create}
+          >
+            <Plus size={17} />
+            Создать новую активность
+          </button>
+        )}
         <div className="form-columns">
           <label>
             Расписание
@@ -415,8 +473,9 @@ export function AddActivityForm({
             <input
               type="date"
               required
-              min={board.startDate}
-              max={board.endDate}
+              disabled={!board}
+              min={board?.startDate}
+              max={board?.endDate}
               value={addedAt}
               onChange={(e) => setAddedAt(e.target.value)}
             />
@@ -483,7 +542,9 @@ export function AddActivityForm({
           <button
             disabled={
               busy ||
+              !board ||
               !activityId ||
+              existing.has(activityId) ||
               (["weekly", "monthly"].includes(schedule.type) &&
                 !schedule.days.length)
             }

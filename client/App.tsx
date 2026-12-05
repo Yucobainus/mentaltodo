@@ -1024,9 +1024,8 @@ export default function App() {
                       const count = data.memberships.filter(
                         (m) => m.activityId === activity.id,
                       ).length;
-                      const added = memberships.some(
-                        (m) => m.activityId === activity.id,
-                      );
+                      const addedToAllBoards =
+                        data.boards.length > 0 && count === data.boards.length;
                       return (
                         <article className="library-card" key={activity.id}>
                           <div className="library-card-top">
@@ -1045,14 +1044,16 @@ export default function App() {
                               На досках: {count}
                             </span>
                             <button
-                              className={`button small ${added ? "added-button" : "secondary"}`}
-                              disabled={!board || added}
+                              className={`button small ${addedToAllBoards ? "added-button" : "secondary"}`}
+                              disabled={!board || addedToAllBoards}
                               onClick={() => addActivity(activity.id)}
                             >
-                              {added ? (
+                              {addedToAllBoards ? (
                                 <>
                                   <Check size={15} />
-                                  На доске
+                                  {data.boards.length === 1
+                                    ? "На доске"
+                                    : "На всех досках"}
                                 </>
                               ) : (
                                 <>
@@ -1079,7 +1080,7 @@ export default function App() {
                 )}
                 <p className="library-note">
                   {board
-                    ? `Кнопка «На доску» добавит активность в «${board.title}». Доску можно выбрать слева.`
+                    ? "Нажмите «На доску», затем выберите доску и расписание для активности."
                     : "Создайте доску, чтобы добавить в неё активности."}
                 </p>
               </>
@@ -1134,7 +1135,7 @@ export default function App() {
         {dialog === "add-activity" && board && (
           <AddActivityForm
             data={data}
-            board={board}
+            initialBoardId={view === "board" ? board.id : undefined}
             today={today}
             initialActivityId={initialActivityId}
             submit={mutate}

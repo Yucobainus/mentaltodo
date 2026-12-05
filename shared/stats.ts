@@ -3,6 +3,7 @@ import type {
   Board,
   BoardActivity,
   DateKey,
+  ProgressEntry,
   Schedule,
 } from "./types.js";
 
@@ -33,16 +34,87 @@ export function matchesSchedule(date: DateKey, schedule: Schedule) {
   return schedule.days.includes(value);
 }
 export function plannedDates(board: Board, membership: BoardActivity) {
+  if (membership.mode === "once") {
+    const start =
+      board.startDate > membership.addedAt
+        ? board.startDate
+        : membership.addedAt;
+    return start <= board.endDate ? [start] : [];
+  }
   return dateRange(
     board.startDate > membership.addedAt ? board.startDate : membership.addedAt,
     board.endDate,
   ).filter((date) => matchesSchedule(date, membership.schedule));
+}
+export function inActivityPeriod(
+  board: Board,
+  membership: BoardActivity,
+  date: DateKey,
+) {
+  return (
+    date >= board.startDate &&
+    date <= board.endDate &&
+    date >= membership.addedAt
+  );
+}
+export function onceProgressDates(board: Board, membership: BoardActivity) {
+  return Object.keys(membership.onceProgress ?? {})
+    .filter((date) => inActivityPeriod(board, membership, date))
+    .sort();
+}
+export function progressAt(
+  board: Board,
+  membership: BoardActivity,
+  date: DateKey,
+): ProgressEntry | undefined {
+  if (membership.mode !== "once") return membership.progress[date];
+  const latest = onceProgressDates(board, membership)
+    .filter((day) => day <= date)
+    .at(-1);
+  return latest ? membership.onceProgress![latest] : undefined;
+}
+export function canEditProgress(
+  board: Board,
+  membership: BoardActivity,
+  date: DateKey,
+) {
+  if (!inActivityPeriod(board, membership, date)) return false;
+  if (membership.mode !== "once")
+    return matchesSchedule(date, membership.schedule);
+  const latest = onceProgressDates(board, membership).at(-1);
+  return !latest || date >= latest;
+}
+export function progressOnDay(
+  board: Board,
+  membership: BoardActivity,
+  date: DateKey,
+) {
+  if (!inActivityPeriod(board, membership, date)) return 0;
+  if (membership.mode !== "once")
+    return matchesSchedule(date, membership.schedule)
+      ? (membership.progress[date]?.value ?? 0)
+      : 0;
+  const entry = membership.onceProgress?.[date];
+  return entry
+    ? Math.max(
+        0,
+        entry.value -
+          (progressAt(board, membership, addDays(date, -1))?.value ?? 0),
+      )
+    : 0;
 }
 export function isPlanned(
   board: Board,
   membership: BoardActivity,
   date: DateKey,
 ) {
+  if (membership.mode === "once") {
+    return (
+      inActivityPeriod(board, membership, date) &&
+      ((progressAt(board, membership, date)?.value ?? 0) < 1 ||
+        (membership.onceProgress?.[date]?.value ?? 0) >= 1)
+    );
+  }
   return (
     date >= board.startDate &&
     date <= board.endDate &&
@@ -55,6 +127,28 @@ export function activityStats(
   membership: BoardActivity,
   today: DateKey,
 ): ActivityStats {
+  if (membership.mode === "once") {
+    const start =
+      board.startDate > membership.addedAt
+        ? board.startDate
+        : membership.addedAt;
+    const planned = start <= board.endDate ? 1 : 0;
+    const completed = planned
+      ? (progressAt(board, membership, today)?.value ?? 0)
+      : 0;
+    const period = planned ? dateRange(start, board.endDate) : [];
+    return {
+      planned,
+      completed,
+      percent: completed * 100,
+      expectedPercent: period.length
+        ? (period.filter((date) => date <= today).length / period.length) * 100
+        : 0,
+      bestStreak: 0,
+      currentStreak: 0,
+      missed: planned && today > board.endDate ? 1 - completed : 0,
+    };
+  }
   const dates = plannedDates(board, membership);
   const elapsed = dates.filter((date) => date <= today);
   const completed = elapsed.reduce(

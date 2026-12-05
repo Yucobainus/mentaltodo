@@ -3,8 +3,20 @@ import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { AppData } from "../shared/types.js";
-import { isPlanned, todayKey, toDate } from "../shared/stats.js";
+import type {
+  AppData,
+  Board,
+  BoardActivity,
+  Activity,
+} from "../shared/types.js";
+import {
+  canEditProgress,
+  inActivityPeriod,
+  isPlanned,
+  progressAt,
+  todayKey,
+  toDate,
+} from "../shared/stats.js";
 import type { DataStore } from "./store.js";
 import type { AuthAccess } from "./auth.js";
 
@@ -90,6 +102,44 @@ const activitySchema = activityFields.refine(
 const editActivitySchema = activityFields
   .extend({ confirmProgressChange: z.boolean().default(false) })
   .refine(validActivity, "Добавьте хотя бы один шаг");
+const completionModeSchema = z.enum(["repeating", "once"]);
+function initializeOnceProgress(
+  board: Board,
+  membership: BoardActivity,
+  activity: Activity,
+  today: string,
+) {
+  if (membership.onceProgress !== undefined) return;
+  membership.onceProgress = {};
+  const completed = new Set<string>();
+  let done = false;
+  let previousValue = 0;
+  for (const date of Object.keys(membership.progress).sort()) {
+    if (
+      date > today ||
+      !inActivityPeriod(board, membership, date) ||
+      !isPlanned(board, { ...membership, mode: "repeating" }, date)
+    )
+      continue;
+    const entry = membership.progress[date];
+    if (activity.kind === "composite") {
+      for (const id of entry.completedSubtasks)
+        if (activity.subtasks.some((step) => step.id === id)) completed.add(id);
+    } else done ||= entry.value >= 1;
+    const value =
+      activity.kind === "composite"
+        ? completed.size / activity.subtasks.length
+        : done
+          ? 1
+          : 0;
+    if (value !== previousValue)
+      membership.onceProgress[date] = {
+        value,
+        completedSubtasks: [...completed],
+      };
+    previousValue = value;
+  }
+}
 
 export function createApp(
   storeForUser: (ownerId: string) => DataStore,
@@ -241,7 +291,11 @@ export function createApp(
       );
       if (
         structuralChange &&
-        memberships.some((m) => Object.keys(m.progress).length) &&
+        memberships.some(
+          (m) =>
+            Object.keys(m.progress).length ||
+            Object.keys(m.onceProgress ?? {}).length,
+        ) &&
         !confirmProgressChange
       )
         throw new HttpError(
@@ -250,23 +304,28 @@ export function createApp(
         );
       if (structuralChange) {
         for (const membership of memberships) {
-          for (const [date, entry] of Object.entries(membership.progress)) {
-            const completedSubtasks =
-              input.kind === "simple"
-                ? []
-                : activity.kind === "simple"
+          for (const [history, keepZero] of [
+            [membership.progress, false],
+            [membership.onceProgress ?? {}, true],
+          ] as const) {
+            for (const [date, entry] of Object.entries(history)) {
+              const completedSubtasks =
+                input.kind === "simple"
+                  ? []
+                  : activity.kind === "simple"
+                    ? entry.value >= 1
+                      ? subtasks.map((step) => step.id)
+                      : []
+                    : entry.completedSubtasks.filter((id) => seen.has(id));
+              const value =
+                input.kind === "simple"
                   ? entry.value >= 1
-                    ? subtasks.map((step) => step.id)
-                    : []
-                  : entry.completedSubtasks.filter((id) => seen.has(id));
-            const value =
-              input.kind === "simple"
-                ? entry.value >= 1
-                  ? 1
-                  : 0
-                : completedSubtasks.length / subtasks.length;
-            if (value === 0) delete membership.progress[date];
-            else membership.progress[date] = { value, completedSubtasks };
+                    ? 1
+                    : 0
+                  : completedSubtasks.length / subtasks.length;
+              if (value === 0 && !keepZero) delete history[date];
+              else history[date] = { value, completedSubtasks };
+            }
           }
         }
       }
@@ -280,6 +339,7 @@ export function createApp(
         activityId: z.string(),
         schedule: scheduleSchema,
         addedAt: dateSchema,
+        mode: completionModeSchema.default("repeating"),
       })
       .parse(req.body);
     const data = await store(res).update((draft) => {
@@ -300,13 +360,19 @@ export function createApp(
         id: randomUUID(),
         boardId: board.id,
         progress: {},
+        ...(input.mode === "once" ? { onceProgress: {} } : {}),
       });
     });
     res.status(201).json(snapshot(data));
   });
   app.patch("/api/memberships/:id", async (req, res) => {
     const input = z
-      .object({ schedule: scheduleSchema, addedAt: dateSchema })
+      .object({
+        schedule: scheduleSchema,
+        addedAt: dateSchema,
+        mode: completionModeSchema.optional(),
+        confirmModeChange: z.boolean().default(false),
+      })
       .parse(req.body);
     const data = await store(res).update((draft) => {
       const membership = draft.memberships.find((m) => m.id === req.params.id);
@@ -315,7 +381,29 @@ export function createApp(
       const board = draft.boards.find((b) => b.id === membership.boardId)!;
       if (input.addedAt < board.startDate || input.addedAt > board.endDate)
         throw new HttpError(400, "Дата добавления должна быть в периоде доски");
-      Object.assign(membership, input);
+      const mode = input.mode ?? membership.mode ?? "repeating";
+      if (
+        mode !== (membership.mode ?? "repeating") &&
+        (Object.keys(membership.progress).length ||
+          Object.keys(membership.onceProgress ?? {}).length) &&
+        !input.confirmModeChange
+      )
+        throw new HttpError(
+          409,
+          "Подтвердите смену режима выполнения в настройках активности.",
+        );
+      if (mode === "once") {
+        const activity = draft.activities.find(
+          (a) => a.id === membership.activityId,
+        )!;
+        membership.addedAt = input.addedAt;
+        initializeOnceProgress(board, membership, activity, clock());
+      }
+      Object.assign(membership, {
+        schedule: input.schedule,
+        addedAt: input.addedAt,
+        mode,
+      });
     });
     res.json(snapshot(data));
   });
@@ -341,8 +429,17 @@ export function createApp(
       )!;
       if (input.date > clock())
         throw new HttpError(400, "Будущие дни пока нельзя отметить");
-      if (!isPlanned(board, membership, input.date))
+      if (
+        !inActivityPeriod(board, membership, input.date) ||
+        (membership.mode !== "once" &&
+          !isPlanned(board, membership, input.date))
+      )
         throw new HttpError(400, "На эту дату активность не запланирована");
+      if (!canEditProgress(board, membership, input.date))
+        throw new HttpError(
+          409,
+          "У чек-листа есть более поздние отметки. Измените его в последнюю дату отметки или позже.",
+        );
       let completedSubtasks: string[] = [];
       let value = input.done ? 1 : 0;
       if (activity.kind === "composite") {
@@ -361,7 +458,20 @@ export function createApp(
         value = completedSubtasks.length / activity.subtasks.length;
       } else if (input.completedSubtasks !== undefined)
         throw new HttpError(400, "У простой активности нет отдельных шагов");
-      if (value === 0) delete membership.progress[input.date];
+      if (membership.mode === "once") {
+        const previous = progressAt(board, membership, input.date);
+        if (
+          (previous?.value ?? 0) === value &&
+          (previous?.completedSubtasks.length ?? 0) ===
+            completedSubtasks.length &&
+          completedSubtasks.every((id) =>
+            previous?.completedSubtasks.includes(id),
+          )
+        )
+          return;
+        membership.onceProgress ??= {};
+        membership.onceProgress[input.date] = { value, completedSubtasks };
+      } else if (value === 0) delete membership.progress[input.date];
       else membership.progress[input.date] = { value, completedSubtasks };
     });
     res.json(snapshot(data));

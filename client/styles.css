@@ -874,6 +874,9 @@ h1 {
   gap: 12px 22px;
   margin-bottom: 18px;
 }
+.form-columns.single-column {
+  grid-template-columns: 1fr;
+}
 .activity-edit-actions .text-button,
 .library-edit {
   display: inline-flex;

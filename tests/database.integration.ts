@@ -9,6 +9,7 @@ import { createApp } from "../server/app.js";
 import { readConfig } from "../server/config.js";
 import { createPool } from "../server/database.js";
 import { PostgresStore } from "../server/postgres-store.js";
+import { progressAt } from "../shared/stats.js";
 import type { Bootstrap } from "../shared/types.js";
 
 test("real PostgreSQL authentication, sessions, isolation, and concurrent writes", async (t) => {
@@ -45,7 +46,8 @@ test("real PostgreSQL authentication, sessions, isolation, and concurrent writes
   let cookieA = "",
     cookieB = "",
     userA = "",
-    boardId = "";
+    boardId = "",
+    onceMembershipId = "";
   const board = {
     title: "Private integration board",
     description: "",
@@ -218,6 +220,94 @@ test("real PostgreSQL authentication, sessions, isolation, and concurrent writes
       },
     );
     await t.test(
+      "one-time checklist history persists in PostgreSQL and remains private",
+      async () => {
+        const created = await call(
+          "/activities",
+          "POST",
+          {
+            title: "One-time QA checklist",
+            category: "Личное",
+            icon: "leaf",
+            kind: "composite",
+            subtasks: [{ title: "First step" }, { title: "Second step" }],
+          },
+          cookieA,
+        );
+        assert.equal(created.status, 201);
+        const activity = (
+          (await created.json()) as Bootstrap
+        ).data.activities.at(-1)!;
+        const attached = await call(
+          `/boards/${boardId}/activities`,
+          "POST",
+          {
+            activityId: activity.id,
+            addedAt: "2026-12-01",
+            schedule: { type: "daily", days: [], dates: [] },
+            mode: "once",
+          },
+          cookieA,
+        );
+        assert.equal(attached.status, 201);
+        onceMembershipId = (
+          (await attached.json()) as Bootstrap
+        ).data.memberships.at(-1)!.id;
+        assert.equal(
+          (
+            await call(
+              `/memberships/${onceMembershipId}/progress`,
+              "PUT",
+              {
+                date: "2026-12-02",
+                completedSubtasks: [activity.subtasks[0].id],
+              },
+              cookieA,
+            )
+          ).status,
+          200,
+        );
+        assert.equal(
+          (
+            await call(
+              `/memberships/${onceMembershipId}/progress`,
+              "PUT",
+              { date: "2026-12-03", done: true },
+              cookieA,
+            )
+          ).status,
+          200,
+        );
+        assert.equal(
+          (
+            await call(
+              `/memberships/${onceMembershipId}/progress`,
+              "PUT",
+              { date: "2026-12-04", done: false },
+              cookieB,
+            )
+          ).status,
+          404,
+        );
+        assert.equal(
+          (
+            await call(
+              `/memberships/${onceMembershipId}`,
+              "PATCH",
+              {
+                mode: "repeating",
+                addedAt: "2026-12-01",
+                schedule: { type: "daily", days: [], dates: [] },
+                confirmModeChange: true,
+              },
+              cookieB,
+            )
+          ).status,
+          404,
+        );
+      },
+    );
+    await t.test(
       "sessions and data survive recreation of the auth instance and database pool",
       async () => {
         const reopenedPool = createPool(config.DATABASE_URL);
@@ -225,10 +315,20 @@ test("real PostgreSQL authentication, sessions, isolation, and concurrent writes
           const reopened = authAccess(createAuth(reopenedPool, localConfig));
           const user = await reopened.getUser({ cookie: cookieA });
           assert.equal(user?.id, userA);
+          const restored = await new PostgresStore(reopenedPool, userA).read();
+          assert.equal(restored.boards.length, 3);
+          const checklist = restored.memberships.find(
+            (m) => m.id === onceMembershipId,
+          )!;
+          const checklistBoard = restored.boards.find(
+            (b) => b.id === checklist.boardId,
+          )!;
           assert.equal(
-            (await new PostgresStore(reopenedPool, userA).read()).boards.length,
-            3,
+            progressAt(checklistBoard, checklist, "2026-12-04")!.value,
+            1,
           );
+          assert.equal(checklist.onceProgress!["2026-12-02"].value, 0.5);
+          assert.deepEqual(checklist.progress, {});
         } finally {
           await reopenedPool.end();
         }

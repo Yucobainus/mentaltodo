@@ -33,8 +33,12 @@ import {
   activityStats,
   addDays,
   boardStats,
+  canEditProgress,
   dateRange,
+  inActivityPeriod,
   isPlanned,
+  progressAt,
+  progressOnDay,
   toDate,
 } from "../shared/stats";
 import { request } from "./api";
@@ -77,11 +81,13 @@ function DayCheck({
   value,
   label,
   disabled,
+  disabledReason,
   onChange,
 }: {
   value: number;
   label: string;
   disabled?: boolean;
+  disabledReason?: string;
   onChange: () => void;
 }) {
   const ref = useRef<HTMLInputElement>(null);
@@ -93,7 +99,8 @@ function DayCheck({
       className={`day-check ${disabled ? "disabled" : ""}`}
       title={
         disabled
-          ? "Отметка доступна в запланированные дни до сегодняшнего включительно"
+          ? (disabledReason ??
+            "Отметка доступна в запланированные дни до сегодняшнего включительно")
           : label
       }
     >
@@ -216,10 +223,16 @@ function ActivityRow({
   editActivity: () => void;
 }) {
   const stats = activityStats(board, membership, today);
-  const entry = membership.progress[date];
+  const oneTime = membership.mode === "once";
+  const entry = progressAt(board, membership, date);
   const value = entry?.value ?? 0;
   const scheduled = isPlanned(board, membership, date);
-  const disabled = busy || !scheduled || date > today;
+  const historical =
+    oneTime &&
+    inActivityPeriod(board, membership, date) &&
+    !canEditProgress(board, membership, date);
+  const disabled =
+    busy || !canEditProgress(board, membership, date) || date > today;
   const update = (body: object) =>
     mutate(`/memberships/${membership.id}/progress`, "PUT", { date, ...body });
   return (
@@ -231,6 +244,11 @@ function ActivityRow({
           value={value}
           label={`${value >= 1 ? "Отменить выполнение" : "Выполнить"}: ${activity.title}`}
           disabled={disabled}
+          disabledReason={
+            historical
+              ? "Это история чек-листа. Измените его в последнюю дату отметки или позже."
+              : undefined
+          }
           onChange={() => {
             void update({ done: value < 1 });
           }}
@@ -244,9 +262,11 @@ function ActivityRow({
         >
           <strong>{activity.title}</strong>
           <span>
-            {scheduled
-              ? scheduleLabel(membership.schedule)
-              : "Не запланировано на этот день"}
+            {oneTime
+              ? `Однократная${value >= 1 ? " · завершена" : ""}`
+              : scheduled
+                ? scheduleLabel(membership.schedule)
+                : "Не запланировано на этот день"}
             {activity.kind === "composite" && (
               <>
                 <span className="meta-divider">·</span>
@@ -267,13 +287,15 @@ function ActivityRow({
             label={`Прогресс ${activity.title}`}
           />
         </div>
-        <span
-          className={`streak ${stats.currentStreak >= 3 ? "warm" : ""}`}
-          title={`Текущая серия: ${stats.currentStreak}. Лучшая: ${stats.bestStreak}`}
-        >
-          <Flame size={16} />
-          <span>{stats.currentStreak}</span>
-        </span>
+        {!oneTime && (
+          <span
+            className={`streak ${stats.currentStreak >= 3 ? "warm" : ""}`}
+            title={`Текущая серия: ${stats.currentStreak}. Лучшая: ${stats.bestStreak}`}
+          >
+            <Flame size={16} />
+            <span>{stats.currentStreak}</span>
+          </span>
+        )}
         <button
           className="icon-button activity-settings"
           onClick={editPlacement}
@@ -316,6 +338,18 @@ function ActivityRow({
           <p className="activity-description">
             {activity.description || "У этой активности пока нет описания."}
           </p>
+          {oneTime && (
+            <p className="field-hint">
+              Общий чек-лист этой доски. Выполненные шаги сохраняются между
+              днями.
+            </p>
+          )}
+          {historical && (
+            <p className="field-hint">
+              Вы просматриваете историю. Более поздние отметки уже сохранены;
+              изменяйте чек-лист в последнюю дату отметки или позже.
+            </p>
+          )}
           {activity.kind === "composite" && (
             <div className="subtasks">
               {activity.subtasks.map((subtask) => (
@@ -351,10 +385,12 @@ function ActivityRow({
             }
           />
           <div className="detail-summary">
-            <span>
-              <Flame size={14} />
-              Лучшая серия: {stats.bestStreak}
-            </span>
+            {!oneTime && (
+              <span>
+                <Flame size={14} />
+                Лучшая серия: {stats.bestStreak}
+              </span>
+            )}
             <span>
               {number(stats.completed)} из {stats.planned} выполнений
             </span>
@@ -503,18 +539,16 @@ export default function App() {
   const dailyMemberships = board
     ? memberships.filter((m) => isPlanned(board, m, date))
     : [];
+  const dailyValue = (m: BoardActivity) =>
+    board ? (progressAt(board, m, date)?.value ?? 0) : 0;
   const dailyCompleted = dailyMemberships.filter(
-    (m) => (m.progress[date]?.value ?? 0) >= 1,
+    (m) => dailyValue(m) >= 1,
   ).length;
   const dailyPartial = dailyMemberships.filter(
-    (m) =>
-      (m.progress[date]?.value ?? 0) > 0 && (m.progress[date]?.value ?? 0) < 1,
+    (m) => dailyValue(m) > 0 && dailyValue(m) < 1,
   ).length;
   const dayProgress = dailyMemberships.length
-    ? (dailyMemberships.reduce(
-        (sum, m) => sum + (m.progress[date]?.value ?? 0),
-        0,
-      ) /
+    ? (dailyMemberships.reduce((sum, m) => sum + dailyValue(m), 0) /
         dailyMemberships.length) *
       100
     : 0;
@@ -900,7 +934,7 @@ export default function App() {
                       const allDone =
                         scheduled.length > 0 &&
                         scheduled.every(
-                          (m) => (m.progress[day]?.value ?? 0) >= 1,
+                          (m) => (progressAt(board, m, day)?.value ?? 0) >= 1,
                         );
                       return (
                         <button
@@ -1195,7 +1229,8 @@ export default function App() {
                       hasProgress={data.memberships.some(
                         (m) =>
                           m.activityId === editingActivity.id &&
-                          Object.keys(m.progress).length > 0,
+                          (Object.keys(m.progress).length > 0 ||
+                            Object.keys(m.onceProgress ?? {}).length > 0),
                       )}
                       submit={mutate}
                       busy={busy}
@@ -1349,9 +1384,7 @@ function Statistics({
   const displayDates = dates.slice(-91);
   const maxPerDay = Math.max(1, memberships.length);
   const activeDays = dates.filter((day) =>
-    memberships.some(
-      (m) => isPlanned(board, m, day) && (m.progress[day]?.value ?? 0) > 0,
-    ),
+    memberships.some((m) => progressOnDay(board, m, day) > 0),
   ).length;
   return (
     <>
@@ -1396,7 +1429,7 @@ function Statistics({
             {stats.bestStreak}
             <em>выполнений подряд</em>
           </strong>
-          <small>В рамках расписания активности</small>
+          <small>Для повторяющихся активностей</small>
         </article>
         <article>
           <span className="stat-icon lavender">
@@ -1427,9 +1460,13 @@ function Statistics({
         </div>
         <div className="heatmap" role="group" aria-label="Выполнение по дням">
           {displayDates.map((day) => {
-            const total = memberships
-              .filter((m) => isPlanned(board, m, day))
-              .reduce((sum, m) => sum + (m.progress[day]?.value ?? 0), 0);
+            const total =
+              day <= today
+                ? memberships.reduce(
+                    (sum, m) => sum + progressOnDay(board, m, day),
+                    0,
+                  )
+                : 0;
             const level = Math.ceil((total / maxPerDay) * 4);
             return (
               <div
@@ -1484,7 +1521,11 @@ function Statistics({
                   <ActivityGlyph icon={activity.icon} />
                   <span>
                     <strong>{activity.title}</strong>
-                    <small>{scheduleLabel(m.schedule)}</small>
+                    <small>
+                      {m.mode === "once"
+                        ? "Однократная"
+                        : scheduleLabel(m.schedule)}
+                    </small>
                   </span>
                 </div>
                 <div className="stats-progress">
@@ -1496,8 +1537,14 @@ function Statistics({
                   <strong>{percent(result.percent)}</strong>
                 </div>
                 <span className="table-streak">
-                  <Flame size={15} />
-                  {result.bestStreak}
+                  {m.mode === "once" ? (
+                    "—"
+                  ) : (
+                    <>
+                      <Flame size={15} />
+                      {result.bestStreak}
+                    </>
+                  )}
                 </span>
                 <span>
                   {number(result.completed)} / {result.planned}

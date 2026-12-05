@@ -6,6 +6,7 @@ import type {
   AppData,
   Board,
   BoardActivity,
+  CompletionMode,
   Schedule,
 } from "../shared/types";
 import { dateKey, toDate } from "../shared/stats";
@@ -480,6 +481,15 @@ export function AddActivityForm({
       dates: [],
     },
   );
+  const [mode, setMode] = useState<CompletionMode>(
+    membership?.mode ?? "repeating",
+  );
+  const [modeConfirmed, setModeConfirmed] = useState(false);
+  const needsModeConfirmation =
+    !!membership &&
+    mode !== (membership.mode ?? "repeating") &&
+    (Object.keys(membership.progress).length > 0 ||
+      Object.keys(membership.onceProgress ?? {}).length > 0);
   const [addedAt, setAddedAt] = useState(
     membership?.addedAt ??
       (board && today < board.startDate
@@ -527,8 +537,13 @@ export function AddActivityForm({
         membership ? "PATCH" : "POST",
         {
           ...(!membership ? { activityId } : {}),
-          schedule: planned,
+          schedule:
+            mode === "once"
+              ? (membership?.schedule ?? { type: "daily", days: [], dates: [] })
+              : planned,
           addedAt,
+          mode,
+          ...(membership ? { confirmModeChange: modeConfirmed } : {}),
         },
       )
     )
@@ -551,10 +566,10 @@ export function AddActivityForm({
       <form className="form-body" onSubmit={save}>
         <p className="form-intro">
           {membership
-            ? `Настройте расписание и дату начала для «${initialActivity?.title}».`
+            ? `Настройте режим выполнения и дату начала для «${initialActivity?.title}».`
             : initialActivity
-              ? `Выберите доску и расписание для «${initialActivity.title}».`
-              : "Выберите доску, активность и задайте её расписание."}
+              ? `Выберите доску и настройте выполнение для «${initialActivity.title}».`
+              : "Выберите доску, активность и настройте её выполнение."}
         </p>
         <label>
           Доска
@@ -635,25 +650,49 @@ export function AddActivityForm({
             Создать новую активность
           </button>
         )}
-        <div className="form-columns">
-          <label>
-            Расписание
-            <select
-              value={schedule.type}
-              onChange={(e) =>
-                setSchedule({
-                  type: e.target.value as Schedule["type"],
-                  days: [],
-                  dates: [],
-                })
-              }
-            >
-              <option value="daily">Каждый день</option>
-              <option value="weekly">По дням недели</option>
-              <option value="monthly">По числам месяца</option>
-              <option value="custom">В конкретные даты</option>
-            </select>
-          </label>
+        <label>
+          Режим выполнения
+          <select
+            value={mode}
+            onChange={(e) => {
+              setMode(e.target.value as CompletionMode);
+              setModeConfirmed(false);
+            }}
+          >
+            <option value="repeating">Повторяющаяся</option>
+            <option value="once">Однократная</option>
+          </select>
+        </label>
+        {mode === "once" && (
+          <p className="field-hint">
+            Один чек-лист на весь период доски. Выполненные шаги сохраняются
+            между днями; после завершения активность не возвращается в план
+            следующего дня.
+          </p>
+        )}
+        <div
+          className={`form-columns ${mode === "once" ? "single-column" : ""}`}
+        >
+          {mode === "repeating" && (
+            <label>
+              Расписание
+              <select
+                value={schedule.type}
+                onChange={(e) =>
+                  setSchedule({
+                    type: e.target.value as Schedule["type"],
+                    days: [],
+                    dates: [],
+                  })
+                }
+              >
+                <option value="daily">Каждый день</option>
+                <option value="weekly">По дням недели</option>
+                <option value="monthly">По числам месяца</option>
+                <option value="custom">В конкретные даты</option>
+              </select>
+            </label>
+          )}
           <label>
             Начать с
             <input
@@ -667,7 +706,7 @@ export function AddActivityForm({
             />
           </label>
         </div>
-        {schedule.type === "weekly" && (
+        {mode === "repeating" && schedule.type === "weekly" && (
           <fieldset>
             <legend>Дни недели</legend>
             <div className="day-options">
@@ -685,7 +724,7 @@ export function AddActivityForm({
             </div>
           </fieldset>
         )}
-        {schedule.type === "monthly" && (
+        {mode === "repeating" && schedule.type === "monthly" && (
           <fieldset>
             <legend>Числа месяца</legend>
             <div className="day-options month-options">
@@ -703,7 +742,7 @@ export function AddActivityForm({
             </div>
           </fieldset>
         )}
-        {schedule.type === "custom" && (
+        {mode === "repeating" && schedule.type === "custom" && (
           <label>
             Даты в формате ГГГГ-ММ-ДД
             <textarea
@@ -717,6 +756,25 @@ export function AddActivityForm({
               Разделяйте даты запятыми. Учитываются даты внутри периода доски.
             </span>
           </label>
+        )}
+        {needsModeConfirmation && (
+          <div className="progress-change-notice">
+            <p>
+              {mode === "once"
+                ? membership?.onceProgress !== undefined
+                  ? "Сохранённый однократный чек-лист будет восстановлен. Дневные отметки останутся в истории повторяющегося режима."
+                  : "Ранее выполненные шаги будут объединены в один чек-лист. Исходные дневные отметки сохранятся для возврата к повторяющемуся режиму."
+                : "Будут восстановлены дневные отметки повторяющегося режима. Однократный чек-лист сохранится отдельно; его выполнение не переносится на каждый день."}
+            </p>
+            <label className="confirmation-check">
+              <input
+                type="checkbox"
+                checked={modeConfirmed}
+                onChange={(e) => setModeConfirmed(e.target.checked)}
+              />
+              Подтверждаю смену режима выполнения
+            </label>
+          </div>
         )}
         <p className="field-hint">
           {membership
@@ -733,7 +791,9 @@ export function AddActivityForm({
               !board ||
               !activityId ||
               existing.has(activityId) ||
-              (["weekly", "monthly"].includes(schedule.type) &&
+              (needsModeConfirmation && !modeConfirmed) ||
+              (mode === "repeating" &&
+                ["weekly", "monthly"].includes(schedule.type) &&
                 !schedule.days.length)
             }
             className="button primary"

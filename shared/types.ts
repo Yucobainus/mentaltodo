@@ -1,7 +1,12 @@
 export type DateKey = string;
 export type Category = "Здоровье" | "Развитие" | "Забота о себе" | "Личное";
 export type ActivityIcon =
-  "book" | "movement" | "sun" | "moon" | "leaf" | "code";
+  | "book"
+  | "movement"
+  | "sun"
+  | "moon"
+  | "leaf"
+  | "code";
 export interface Activity {
   id: string;
   title: string;
@@ -29,13 +34,16 @@ export interface ProgressEntry {
   value: number;
   completedSubtasks: string[];
 }
+export type CompletionMode = "repeating" | "once";
 export interface BoardActivity {
   id: string;
   boardId: string;
   activityId: string;
   addedAt: DateKey;
   schedule: Schedule;
+  mode?: CompletionMode;
   progress: Record<DateKey, ProgressEntry>;
+  onceProgress?: Record<DateKey, ProgressEntry>;
 }
 export interface AppData {
   version: 1;

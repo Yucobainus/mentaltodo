@@ -4,8 +4,11 @@ import {
   activityStats,
   addDays,
   boardStats,
+  canEditProgress,
   isPlanned,
   plannedDates,
+  progressAt,
+  progressOnDay,
 } from "../shared/stats.js";
 import type { Board, BoardActivity, Schedule } from "../shared/types.js";
 
@@ -112,4 +115,93 @@ test("future progress and records outside the period never inflate results", () 
   });
   assert.equal(activityStats(board, member, "2026-12-04").completed, 1);
   assert.equal(activityStats(board, member, "2026-12-04").percent, 10);
+});
+
+test("one-time checklists carry snapshots across days and count as one planned completion", () => {
+  const member = membership({
+    mode: "once",
+    onceProgress: {
+      "2026-12-02": { value: 0.5, completedSubtasks: ["floor"] },
+      "2026-12-04": { value: 1, completedSubtasks: ["floor", "vacuum"] },
+    },
+  });
+  assert.equal(progressAt(board, member, "2026-12-01"), undefined);
+  assert.equal(progressAt(board, member, "2026-12-03")!.value, 0.5);
+  assert.equal(progressAt(board, member, "2026-12-08")!.value, 1);
+  assert.equal(activityStats(board, member, "2026-12-03").percent, 50);
+  assert.deepEqual(plannedDates(board, member), [board.startDate]);
+  const stats = activityStats(board, member, "2026-12-08");
+  assert.equal(stats.planned, 1);
+  assert.equal(stats.completed, 1);
+  assert.equal(stats.percent, 100);
+  assert.equal(stats.bestStreak, 0);
+  assert.equal(stats.currentStreak, 0);
+  assert.equal(isPlanned(board, member, "2026-12-03"), true);
+  assert.equal(isPlanned(board, member, "2026-12-04"), true);
+  assert.equal(isPlanned(board, member, "2026-12-05"), false);
+  assert.equal(canEditProgress(board, member, "2026-12-03"), false);
+  assert.equal(canEditProgress(board, member, "2026-12-05"), true);
+});
+
+test("one-time resets remain explicit and the heatmap counts changes rather than carried progress", () => {
+  const member = membership({
+    mode: "once",
+    onceProgress: {
+      "2026-12-01": { value: 0.5, completedSubtasks: ["first"] },
+      "2026-12-03": { value: 1, completedSubtasks: ["first", "second"] },
+      "2026-12-05": { value: 0, completedSubtasks: [] },
+    },
+  });
+  assert.equal(progressOnDay(board, member, "2026-12-01"), 0.5);
+  assert.equal(progressOnDay(board, member, "2026-12-02"), 0);
+  assert.equal(progressOnDay(board, member, "2026-12-03"), 0.5);
+  assert.equal(progressOnDay(board, member, "2026-12-04"), 0);
+  assert.equal(progressOnDay(board, member, "2026-12-05"), 0);
+  assert.equal(progressAt(board, member, "2026-12-06")!.value, 0);
+  assert.equal(isPlanned(board, member, "2026-12-05"), true);
+  assert.equal(isPlanned(board, member, "2026-12-06"), true);
+  assert.equal(activityStats(board, member, "2026-12-06").percent, 0);
+});
+
+test("one-time bounds, future snapshots, and missed work respect the board period", () => {
+  const member = membership({
+    mode: "once",
+    addedAt: "2026-12-03",
+    onceProgress: {
+      "2026-12-02": { value: 1, completedSubtasks: [] },
+      "2026-12-04": { value: 0.5, completedSubtasks: ["step"] },
+      "2026-12-10": { value: 1, completedSubtasks: ["step", "next"] },
+      "2026-12-11": { value: 0, completedSubtasks: [] },
+    },
+  });
+  assert.equal(activityStats(board, member, "2026-12-02").completed, 0);
+  assert.equal(activityStats(board, member, "2026-12-02").expectedPercent, 0);
+  assert.equal(activityStats(board, member, "2026-12-05").percent, 50);
+  assert.equal(activityStats(board, member, "2026-12-05").missed, 0);
+  assert.equal(activityStats(board, member, "2026-12-12").percent, 100);
+  assert.equal(isPlanned(board, member, "2026-12-02"), false);
+  assert.equal(canEditProgress(board, member, "2026-12-11"), false);
+  const incomplete = membership({
+    mode: "once",
+    onceProgress: { "2026-12-03": { value: 0.5, completedSubtasks: ["step"] } },
+  });
+  assert.equal(activityStats(board, incomplete, "2026-12-11").missed, 0.5);
+});
+
+test("mixing repeated and one-time activities does not multiply the one-time target", () => {
+  const repeated = membership({
+    id: "daily",
+    progress: { "2026-12-01": { value: 1, completedSubtasks: [] } },
+  });
+  const once = membership({
+    id: "once",
+    mode: "once",
+    onceProgress: { "2026-12-01": { value: 1, completedSubtasks: [] } },
+  });
+  const stats = boardStats(board, [repeated, once], "2026-12-06");
+  assert.equal(stats.planned, 11);
+  assert.equal(stats.completed, 2);
+  assert.equal(stats.percent, 55);
+  assert.equal(stats.bestStreak, 1);
+  assert.equal(progressAt(board, repeated, "2026-12-02"), undefined);
 });

@@ -19,6 +19,7 @@ import {
 } from "../shared/stats.js";
 import type { DataStore } from "./store.js";
 import type { AuthAccess } from "./auth.js";
+import { MAX_COUNT } from "../shared/quantity.js";
 
 class HttpError extends Error {
   constructor(
@@ -81,8 +82,9 @@ const activityFields = z.object({
   description: z.string().trim().max(2000).default(""),
   category: z.enum(["Здоровье", "Развитие", "Забота о себе", "Личное"]),
   icon: z.enum(["book", "movement", "sun", "moon", "leaf", "code"]),
-  kind: z.enum(["simple", "composite", "timed"]),
+  kind: z.enum(["simple", "composite", "timed", "quantity"]),
   targetSeconds: z.number().int().min(1).max(86400).optional(),
+  targetCount: z.number().int().min(1).max(MAX_COUNT).optional(),
   subtasks: z
     .array(
       z.object({
@@ -98,19 +100,22 @@ const validActivity = (value: {
   kind: string;
   subtasks: unknown[];
   targetSeconds?: number;
+  targetCount?: number;
 }) =>
   value.kind === "composite"
     ? value.subtasks.length > 0
-    : value.kind !== "timed" || !!value.targetSeconds;
+    : value.kind === "quantity"
+      ? !!value.targetCount
+      : value.kind !== "timed" || !!value.targetSeconds;
 const activitySchema = activityFields.refine(
   validActivity,
-  "Добавьте шаги составной активности или укажите цель по времени",
+  "Добавьте шаги составной активности или укажите цель по времени / количеству",
 );
 const editActivitySchema = activityFields
   .extend({ confirmProgressChange: z.boolean().default(false) })
   .refine(
     validActivity,
-    "Добавьте шаги составной активности или укажите цель по времени",
+    "Добавьте шаги составной активности или укажите цель по времени / количеству",
   );
 const completionModeSchema = z.enum(["repeating", "once"]);
 function initializeOnceProgress(
@@ -305,7 +310,8 @@ export function createApp(
           (m) =>
             Object.keys(m.progress).length ||
             Object.keys(m.onceProgress ?? {}).length ||
-            m.timeSessions?.length,
+            m.timeSessions?.length ||
+            Object.keys(m.counts ?? {}).length,
         ) &&
         !confirmProgressChange
       )
@@ -313,7 +319,10 @@ export function createApp(
           409,
           "Изменение типа или состава шагов пересчитает прогресс на всех досках. Подтвердите изменение в редакторе.",
         );
-      if (structuralChange && input.kind !== "timed") {
+      if (
+        structuralChange &&
+        (input.kind === "simple" || input.kind === "composite")
+      ) {
         for (const membership of memberships) {
           for (const [history, keepZero] of [
             [membership.progress, false],
@@ -344,6 +353,9 @@ export function createApp(
         if (input.kind === "timed") {
           membership.tracking = "time";
           membership.targetSeconds ??= input.targetSeconds!;
+        } else if (input.kind === "quantity") {
+          membership.tracking = "quantity";
+          membership.targetCount ??= input.targetCount!;
         } else delete membership.tracking;
       }
       Object.assign(activity, { ...input, subtasks });
@@ -358,6 +370,7 @@ export function createApp(
         addedAt: dateSchema,
         mode: completionModeSchema.default("repeating"),
         targetSeconds: z.number().int().min(1).max(86400).optional(),
+        targetCount: z.number().int().min(1).max(MAX_COUNT).optional(),
       })
       .parse(req.body);
     const data = await store(res).update((draft) => {
@@ -369,6 +382,11 @@ export function createApp(
         throw new HttpError(
           400,
           "Цель по времени доступна только для активности с учётом времени",
+        );
+      if (activity.kind !== "quantity" && input.targetCount !== undefined)
+        throw new HttpError(
+          400,
+          "Цель по количеству доступна только для количественной активности",
         );
       if (
         draft.memberships.some(
@@ -391,6 +409,13 @@ export function createApp(
               timeSessions: [],
             }
           : {}),
+        ...(activity.kind === "quantity"
+          ? {
+              tracking: "quantity" as const,
+              targetCount: input.targetCount ?? activity.targetCount!,
+              counts: {},
+            }
+          : {}),
       });
     });
     res.status(201).json(snapshot(data));
@@ -403,6 +428,7 @@ export function createApp(
         mode: completionModeSchema.optional(),
         confirmModeChange: z.boolean().default(false),
         targetSeconds: z.number().int().min(1).max(86400).optional(),
+        targetCount: z.number().int().min(1).max(MAX_COUNT).optional(),
       })
       .parse(req.body);
     const data = await store(res).update((draft) => {
@@ -418,6 +444,11 @@ export function createApp(
           400,
           "Цель по времени доступна только для активности с учётом времени",
         );
+      if (activity.kind !== "quantity" && input.targetCount !== undefined)
+        throw new HttpError(
+          400,
+          "Цель по количеству доступна только для количественной активности",
+        );
       if (input.addedAt < board.startDate || input.addedAt > board.endDate)
         throw new HttpError(400, "Дата добавления должна быть в периоде доски");
       const mode = input.mode ?? membership.mode ?? "repeating";
@@ -425,14 +456,19 @@ export function createApp(
         mode !== (membership.mode ?? "repeating") &&
         (Object.keys(membership.progress).length ||
           Object.keys(membership.onceProgress ?? {}).length ||
-          membership.timeSessions?.length) &&
+          membership.timeSessions?.length ||
+          Object.keys(membership.counts ?? {}).length) &&
         !input.confirmModeChange
       )
         throw new HttpError(
           409,
           "Подтвердите смену режима выполнения в настройках активности.",
         );
-      if (mode === "once" && activity.kind !== "timed") {
+      if (
+        mode === "once" &&
+        activity.kind !== "timed" &&
+        activity.kind !== "quantity"
+      ) {
         const activity = draft.activities.find(
           (a) => a.id === membership.activityId,
         )!;
@@ -450,6 +486,11 @@ export function createApp(
           input.targetSeconds ??
           membership.targetSeconds ??
           activity.targetSeconds!;
+      }
+      if (activity.kind === "quantity") {
+        membership.tracking = "quantity";
+        membership.targetCount =
+          input.targetCount ?? membership.targetCount ?? activity.targetCount!;
       }
     });
     res.json(snapshot(data));
@@ -531,9 +572,13 @@ export function createApp(
         date: dateSchema,
         done: z.boolean().optional(),
         completedSubtasks: z.array(z.string()).max(20).optional(),
+        quantity: z.number().int().min(0).max(MAX_COUNT).optional(),
       })
       .refine(
-        (v) => (v.done !== undefined) !== (v.completedSubtasks !== undefined),
+        (v) =>
+          [v.done, v.completedSubtasks, v.quantity].filter(
+            (x) => x !== undefined,
+          ).length === 1,
         "Укажите один способ выполнения",
       )
       .parse(req.body);
@@ -562,6 +607,19 @@ export function createApp(
         throw new HttpError(
           409,
           "У чек-листа есть более поздние отметки. Измените его в последнюю дату отметки или позже.",
+        );
+      if (activity.kind === "quantity") {
+        if (input.quantity === undefined)
+          throw new HttpError(400, "Укажите выполненное количество");
+        membership.counts ??= {};
+        if (input.quantity === 0) delete membership.counts[input.date];
+        else membership.counts[input.date] = input.quantity;
+        return;
+      }
+      if (input.quantity !== undefined)
+        throw new HttpError(
+          400,
+          "Количество доступно только для количественной активности",
         );
       let completedSubtasks: string[] = [];
       let value = input.done ? 1 : 0;

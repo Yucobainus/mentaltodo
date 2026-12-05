@@ -11,6 +11,38 @@ import type {
 } from "../shared/types";
 import { dateKey, toDate } from "../shared/stats";
 import { ActivityGlyph, Modal, weekdays } from "./ui";
+import { MAX_COUNT } from "../shared/quantity";
+
+const validCount = (value: number) =>
+  Number.isInteger(value) && value >= 1 && value <= MAX_COUNT;
+function CountGoal({
+  value,
+  change,
+  label,
+}: {
+  value: number;
+  change: (value: number) => void;
+  label: string;
+}) {
+  return (
+    <label>
+      {label}
+      <input
+        type="number"
+        required
+        min={1}
+        max={MAX_COUNT}
+        step={1}
+        value={value}
+        onChange={(e) => change(Number(e.target.value))}
+      />
+      <span className="field-hint">
+        Например, 10 отжиманий. Любое выполненное количество идёт в общий зачёт,
+        включая результат сверх дневной цели.
+      </span>
+    </label>
+  );
+}
 
 type Submit = (path: string, method: string, body: unknown) => Promise<boolean>;
 const colors = ["#31866c", "#d6a04e", "#9291c5", "#cc7b7b", "#528cae"];
@@ -160,6 +192,7 @@ export function ActivityForm({
   const [targetMinutes, setTargetMinutes] = useState(
     (activity?.targetSeconds ?? 3600) / 60,
   );
+  const [targetCount, setTargetCount] = useState(activity?.targetCount ?? 10);
   const [subtasks, setSubtasks] = useState("");
   const [steps, setSteps] = useState<
     { id?: string; title: string; key: string }[]
@@ -194,6 +227,7 @@ export function ActivityForm({
           category,
           icon,
           kind,
+          ...(kind === "quantity" ? { targetCount } : {}),
           ...(kind === "timed"
             ? { targetSeconds: Math.round(targetMinutes * 60) }
             : {}),
@@ -288,8 +322,16 @@ export function ActivityForm({
           <option value="simple">Простая — одна отметка</option>
           <option value="composite">Составная — несколько шагов</option>
           <option value="timed">С учётом времени</option>
+          <option value="quantity">По количеству</option>
         </select>
       </label>
+      {kind === "quantity" && (
+        <CountGoal
+          value={targetCount}
+          change={setTargetCount}
+          label="Количество по умолчанию"
+        />
+      )}
       {kind === "timed" && (
         <label>
           Цель по умолчанию, минут
@@ -406,8 +448,11 @@ export function ActivityForm({
       {needsConfirmation && (
         <div className="progress-change-notice">
           <p>
-            {kind === "timed" || activity?.kind === "timed" ? (
-              "Смена типа изменит способ расчёта прогресса на всех досках. Сессии времени не удаляются и снова доступны при возврате к учёту времени; отметки других типов не превращаются во время."
+            {kind === "timed" ||
+            activity?.kind === "timed" ||
+            kind === "quantity" ||
+            activity?.kind === "quantity" ? (
+              "Смена типа изменит способ расчёта прогресса на всех досках. Сессии времени и сохранённые количества не удаляются и снова доступны при возврате к соответствующему типу. Отметки других типов автоматически в них не превращаются."
             ) : (
               <>
                 Изменение типа, добавление или удаление шагов пересчитает
@@ -437,6 +482,7 @@ export function ActivityForm({
           disabled={
             busy ||
             !title.trim() ||
+            (kind === "quantity" && !validCount(targetCount)) ||
             (kind === "timed" &&
               (!Number.isFinite(targetMinutes) ||
                 targetMinutes < 1 ||
@@ -512,6 +558,9 @@ export function AddActivityForm({
   const [targetMinutes, setTargetMinutes] = useState(
     (membership?.targetSeconds ?? selectedActivity?.targetSeconds ?? 3600) / 60,
   );
+  const [targetCount, setTargetCount] = useState(
+    membership?.targetCount ?? selectedActivity?.targetCount ?? 10,
+  );
   const [search, setSearch] = useState("");
   const [schedule, setSchedule] = useState<Schedule>(
     membership?.schedule ?? {
@@ -529,7 +578,8 @@ export function AddActivityForm({
     mode !== (membership.mode ?? "repeating") &&
     (Object.keys(membership.progress).length > 0 ||
       Object.keys(membership.onceProgress ?? {}).length > 0 ||
-      !!membership.timeSessions?.length);
+      !!membership.timeSessions?.length ||
+      Object.keys(membership.counts ?? {}).length > 0);
   const [addedAt, setAddedAt] = useState(
     membership?.addedAt ??
       (board && today < board.startDate
@@ -561,6 +611,7 @@ export function AddActivityForm({
       if (!fixedActivityId && !nextAvailable.some((a) => a.id === activityId)) {
         setActivityId(nextAvailable[0]?.id ?? "");
         setTargetMinutes((nextAvailable[0]?.targetSeconds ?? 3600) / 60);
+        setTargetCount(nextAvailable[0]?.targetCount ?? 10);
       }
     }
   }
@@ -585,6 +636,7 @@ export function AddActivityForm({
               : planned,
           addedAt,
           mode,
+          ...(selectedActivity?.kind === "quantity" ? { targetCount } : {}),
           ...(selectedActivity?.kind === "timed"
             ? { targetSeconds: Math.round(targetMinutes * 60) }
             : {}),
@@ -670,6 +722,7 @@ export function AddActivityForm({
                   onChange={() => {
                     setActivityId(activity.id);
                     setTargetMinutes((activity.targetSeconds ?? 3600) / 60);
+                    setTargetCount(activity.targetCount ?? 10);
                   }}
                 />
                 <ActivityGlyph icon={activity.icon} />
@@ -711,6 +764,17 @@ export function AddActivityForm({
             <option value="once">Однократная</option>
           </select>
         </label>
+        {selectedActivity?.kind === "quantity" && (
+          <CountGoal
+            value={targetCount}
+            change={setTargetCount}
+            label={
+              mode === "once"
+                ? "Общее количество на доску"
+                : "Количество на запланированный день"
+            }
+          />
+        )}
         {selectedActivity?.kind === "timed" && (
           <label>
             {mode === "once"
@@ -731,13 +795,15 @@ export function AddActivityForm({
             </span>
           </label>
         )}
-        {mode === "once" && selectedActivity?.kind !== "timed" && (
-          <p className="field-hint">
-            Один чек-лист на весь период доски. Выполненные шаги сохраняются
-            между днями; после завершения активность не возвращается в план
-            следующего дня.
-          </p>
-        )}
+        {mode === "once" &&
+          selectedActivity?.kind !== "timed" &&
+          selectedActivity?.kind !== "quantity" && (
+            <p className="field-hint">
+              Один чек-лист на весь период доски. Выполненные шаги сохраняются
+              между днями; после завершения активность не возвращается в план
+              следующего дня.
+            </p>
+          )}
         <div
           className={`form-columns ${mode === "once" ? "single-column" : ""}`}
         >
@@ -828,13 +894,15 @@ export function AddActivityForm({
         {needsModeConfirmation && (
           <div className="progress-change-notice">
             <p>
-              {selectedActivity?.kind === "timed"
-                ? "Сохранённое время останется. У повторяющейся активности общая цель равна цели дня × числу запланированных дней; у однократной — одной общей цели на доску."
-                : mode === "once"
-                  ? membership?.onceProgress !== undefined
-                    ? "Сохранённый однократный чек-лист будет восстановлен. Дневные отметки останутся в истории повторяющегося режима."
-                    : "Ранее выполненные шаги будут объединены в один чек-лист. Исходные дневные отметки сохранятся для возврата к повторяющемуся режиму."
-                  : "Будут восстановлены дневные отметки повторяющегося режима. Однократный чек-лист сохранится отдельно; его выполнение не переносится на каждый день."}
+              {selectedActivity?.kind === "quantity"
+                ? "Сохранённые количества останутся. У повторяющейся активности общая цель равна цели дня × числу запланированных дней; у однократной — одной общей цели на доску. Ежедневные результаты складываются в обоих режимах."
+                : selectedActivity?.kind === "timed"
+                  ? "Сохранённое время останется. У повторяющейся активности общая цель равна цели дня × числу запланированных дней; у однократной — одной общей цели на доску."
+                  : mode === "once"
+                    ? membership?.onceProgress !== undefined
+                      ? "Сохранённый однократный чек-лист будет восстановлен. Дневные отметки останутся в истории повторяющегося режима."
+                      : "Ранее выполненные шаги будут объединены в один чек-лист. Исходные дневные отметки сохранятся для возврата к повторяющемуся режиму."
+                    : "Будут восстановлены дневные отметки повторяющегося режима. Однократный чек-лист сохранится отдельно; его выполнение не переносится на каждый день."}
             </p>
             <label className="confirmation-check">
               <input
@@ -860,6 +928,8 @@ export function AddActivityForm({
               busy ||
               !board ||
               !activityId ||
+              (selectedActivity?.kind === "quantity" &&
+                !validCount(targetCount)) ||
               (selectedActivity?.kind === "timed" &&
                 (!Number.isFinite(targetMinutes) ||
                   targetMinutes < 1 ||

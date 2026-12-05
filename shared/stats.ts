@@ -13,6 +13,13 @@ import {
   timeOnDate,
   timeThrough,
 } from "./time.js";
+import {
+  isQuantity,
+  countAt,
+  countOnDate,
+  countTarget,
+  countThrough,
+} from "./quantity.js";
 
 export const toDate = (key: DateKey) => new Date(`${key}T00:00:00.000Z`);
 export const dateKey = (date: Date) => date.toISOString().slice(0, 10);
@@ -74,6 +81,12 @@ export function progressAt(
   membership: BoardActivity,
   date: DateKey,
 ): ProgressEntry | undefined {
+  if (isQuantity(membership)) {
+    const count = countAt(board, membership, date);
+    return count > 0
+      ? { value: count / countTarget(membership), completedSubtasks: [] }
+      : undefined;
+  }
   if (isTimed(membership)) {
     const duration = timeAt(board, membership, date);
     return duration > 0
@@ -98,6 +111,7 @@ export function canEditProgress(
   if (!inActivityPeriod(board, membership, date)) return false;
   if (membership.mode !== "once")
     return matchesSchedule(date, membership.schedule);
+  if (isQuantity(membership)) return true;
   const latest = onceProgressDates(board, membership).at(-1);
   return !latest || date >= latest;
 }
@@ -107,6 +121,8 @@ export function progressOnDay(
   date: DateKey,
 ) {
   if (!inActivityPeriod(board, membership, date)) return 0;
+  if (isQuantity(membership))
+    return countOnDate(membership, date) / countTarget(membership);
   if (isTimed(membership))
     return timeOnDate(membership, date) / targetMilliseconds(membership);
   if (membership.mode !== "once")
@@ -131,9 +147,11 @@ export function isPlanned(
     return (
       inActivityPeriod(board, membership, date) &&
       ((progressAt(board, membership, date)?.value ?? 0) < 1 ||
-        (isTimed(membership)
-          ? timeOnDate(membership, date) > 0
-          : (membership.onceProgress?.[date]?.value ?? 0) >= 1))
+        (isQuantity(membership)
+          ? countOnDate(membership, date) > 0
+          : isTimed(membership)
+            ? timeOnDate(membership, date) > 0
+            : (membership.onceProgress?.[date]?.value ?? 0) >= 1))
     );
   }
   return (
@@ -148,17 +166,24 @@ export function activityStats(
   membership: BoardActivity,
   today: DateKey,
 ): ActivityStats {
-  if (isTimed(membership)) {
+  if (isTimed(membership) || isQuantity(membership)) {
     const dates = plannedDates(board, membership);
     const elapsed = dates.filter((date) => date <= today);
-    const goalMs = targetMilliseconds(membership);
-    const trackedMs = timeThrough(board, membership, today);
-    const targetMs = dates.length * goalMs;
+    const quantity = isQuantity(membership);
+    const goal = quantity
+      ? countTarget(membership)
+      : targetMilliseconds(membership);
+    const tracked = quantity
+      ? countThrough(board, membership, today)
+      : timeThrough(board, membership, today);
+    const onDate = (date: DateKey) =>
+      quantity ? countOnDate(membership, date) : timeOnDate(membership, date);
+    const target = dates.length * goal;
     let bestStreak = 0;
     let running = 0;
     if (membership.mode !== "once") {
       for (const date of elapsed) {
-        if (timeOnDate(membership, date) >= goalMs) running++;
+        if (onDate(date) >= goal) running++;
         else if (date !== today) running = 0;
         bestStreak = Math.max(bestStreak, running);
       }
@@ -173,8 +198,8 @@ export function activityStats(
         : dates;
     return {
       planned: dates.length,
-      completed: trackedMs / goalMs,
-      percent: targetMs ? Math.min(100, (trackedMs / targetMs) * 100) : 0,
+      completed: tracked / goal,
+      percent: target ? Math.min(100, (tracked / target) * 100) : 0,
       expectedPercent: period.length
         ? (period.filter((date) => date <= today).length / period.length) * 100
         : 0,
@@ -183,17 +208,17 @@ export function activityStats(
       missed:
         membership.mode === "once"
           ? today > board.endDate && dates.length
-            ? Math.max(0, 1 - trackedMs / goalMs)
+            ? Math.max(0, 1 - tracked / goal)
             : 0
           : elapsed
               .filter((date) => date < today)
               .reduce(
-                (sum, date) =>
-                  sum + Math.max(0, 1 - timeOnDate(membership, date) / goalMs),
+                (sum, date) => sum + Math.max(0, 1 - onDate(date) / goal),
                 0,
               ),
-      trackedMs,
-      targetMs,
+      ...(quantity
+        ? { counted: tracked, targetCount: target }
+        : { trackedMs: tracked, targetMs: target }),
     };
   }
   if (membership.mode === "once") {

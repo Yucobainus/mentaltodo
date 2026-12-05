@@ -25,6 +25,7 @@ import {
   Play,
   Pause,
   Square,
+  Hash,
 } from "lucide-react";
 import type {
   Activity,
@@ -60,6 +61,13 @@ import {
 import { ActivityForm, AddActivityForm, BoardForm } from "./forms";
 import { TimerWidget, useTimer, type TimerController } from "./timer";
 import { timerDurations } from "../shared/timer";
+import {
+  countAt,
+  countOnDate,
+  countTarget,
+  isQuantity,
+} from "../shared/quantity";
+import { QuantityInput } from "./quantity";
 import {
   durationLabel,
   isTimed,
@@ -239,6 +247,7 @@ function ActivityRow({
   const stats = activityStats(board, membership, today);
   const oneTime = membership.mode === "once";
   const timed = isTimed(membership);
+  const quantity = isQuantity(membership);
   const runningHere =
     timer.state?.targetMembershipId === membership.id &&
     timer.state.status !== "stopped";
@@ -275,12 +284,16 @@ function ActivityRow({
       className={`activity-row ${expanded ? "expanded" : ""} ${value >= 1 ? "completed-row" : ""}`}
     >
       <div className="activity-main">
-        {timed ? (
+        {timed || quantity ? (
           <span
             className="time-activity-status"
-            title="Активность с учётом времени"
+            title={
+              quantity
+                ? "Активность по количеству"
+                : "Активность с учётом времени"
+            }
           >
-            <Clock3 size={20} />
+            {quantity ? <Hash size={20} /> : <Clock3 size={20} />}
           </span>
         ) : (
           <DayCheck
@@ -306,6 +319,13 @@ function ActivityRow({
         >
           <strong>{activity.title}</strong>
           <span>
+            {quantity && (
+              <>
+                {number(countAt(board, membership, date))} /{" "}
+                {number(countTarget(membership))}
+                <span className="meta-divider">·</span>
+              </>
+            )}
             {timed && (
               <>
                 {durationLabel(timeAt(board, membership, date))} /{" "}
@@ -366,6 +386,16 @@ function ActivityRow({
           <ChevronDown size={18} />
         </button>
       </div>
+      {quantity && (
+        <QuantityInput
+          key={`${membership.id}:${date}:${countOnDate(membership, date)}`}
+          title={activity.title}
+          initial={countOnDate(membership, date)}
+          target={countTarget(membership)}
+          disabled={disabled}
+          save={(quantity) => update({ quantity })}
+        />
+      )}
       {expanded && (
         <div className="activity-details" id={`details-${membership.id}`}>
           <div className="activity-edit-actions">
@@ -389,7 +419,7 @@ function ActivityRow({
           <p className="activity-description">
             {activity.description || "У этой активности пока нет описания."}
           </p>
-          {oneTime && (
+          {oneTime && !timed && !quantity && (
             <p className="field-hint">
               Общий чек-лист этой доски. Выполненные шаги сохраняются между
               днями.
@@ -516,7 +546,9 @@ function ActivityRow({
               </span>
             )}
             <span>
-              {timed ? (
+              {quantity ? (
+                `${number(stats.counted ?? 0)} / ${number(stats.targetCount ?? 0)} за период`
+              ) : timed ? (
                 `${durationLabel(stats.trackedMs ?? 0)} / ${durationLabel(stats.targetMs ?? 0)} за период`
               ) : (
                 <>
@@ -1292,7 +1324,9 @@ export default function App() {
                                 ? `${activity.subtasks.length} шага · `
                                 : activity.kind === "timed"
                                   ? "Учёт времени · "
-                                  : ""}
+                                  : activity.kind === "quantity"
+                                    ? "По количеству · "
+                                    : ""}
                               На досках: {count}
                             </span>
                             <button
@@ -1366,7 +1400,8 @@ export default function App() {
                           m.activityId === editingActivity.id &&
                           (Object.keys(m.progress).length > 0 ||
                             Object.keys(m.onceProgress ?? {}).length > 0 ||
-                            !!m.timeSessions?.length),
+                            !!m.timeSessions?.length ||
+                            Object.keys(m.counts ?? {}).length > 0),
                       )}
                       submit={mutate}
                       busy={busy}
@@ -1690,7 +1725,9 @@ function Statistics({
                   )}
                 </span>
                 <span>
-                  {result.trackedMs !== undefined ? (
+                  {result.counted !== undefined ? (
+                    `${number(result.counted)} / ${number(result.targetCount ?? 0)}`
+                  ) : result.trackedMs !== undefined ? (
                     `${durationLabel(result.trackedMs)} / ${durationLabel(result.targetMs ?? 0)}`
                   ) : (
                     <>

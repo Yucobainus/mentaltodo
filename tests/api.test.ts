@@ -724,3 +724,169 @@ test("changing a time goal or activity type preserves sessions and board-specifi
   assert.equal(m.targetSeconds, 1800);
   assert.equal(m.timeSessions!.length, 1);
 });
+
+test("quantity API validates counts, preserves raw results, and keeps boards independent", async () => {
+  const activityBody = {
+    title: "10 отжиманий",
+    kind: "quantity",
+    targetCount: 10,
+    category: "Здоровье",
+    icon: "movement",
+  };
+  for (const targetCount of [undefined, 0, -1, 1.5, 1_000_001])
+    assert.equal(
+      (await api("/activities", "POST", { ...activityBody, targetCount }))
+        .status,
+      400,
+    );
+  const created = await api("/activities", "POST", activityBody);
+  assert.equal(created.status, 201);
+  const activity = ((await created.json()) as Bootstrap).data.activities.at(
+    -1,
+  )!;
+  const memberships: string[] = [];
+  let boardId = "";
+  const schedule = { type: "daily", days: [], dates: [] };
+  for (const targetCount of [10, 20]) {
+    const boardRes = await api("/boards", "POST", {
+      title: "Count board",
+      startDate: "2026-12-01",
+      endDate: "2026-12-10",
+    });
+    boardId = ((await boardRes.json()) as Bootstrap).data.boards.at(-1)!.id;
+    const attached = await api(`/boards/${boardId}/activities`, "POST", {
+      activityId: activity.id,
+      addedAt: "2026-12-01",
+      schedule,
+      targetCount,
+    });
+    assert.equal(attached.status, 201);
+    memberships.push(
+      ((await attached.json()) as Bootstrap).data.memberships.at(-1)!.id,
+    );
+  }
+  const path = `/memberships/${memberships[0]}/progress`;
+  for (const quantity of [-1, 0.5, 1_000_001, "5"])
+    assert.equal(
+      (await api(path, "PUT", { date: "2026-12-02", quantity })).status,
+      400,
+    );
+  for (const body of [
+    { date: "2026-12-02", done: true },
+    { date: "2026-12-02", quantity: 5, done: true },
+    { date: "2026-12-05", quantity: 5 },
+    { date: "2026-11-30", quantity: 5 },
+  ])
+    assert.equal((await api(path, "PUT", body)).status, 400);
+  for (const quantity of [5, 5])
+    assert.equal(
+      (await api(path, "PUT", { date: "2026-12-02", quantity })).status,
+      200,
+    );
+  let data = store.read();
+  let m = data.memberships.find((m) => m.id === memberships[0])!;
+  const board = data.boards.find((b) => b.id === m.boardId)!;
+  assert.equal(activityStats(board, m, "2026-12-04").percent, 5);
+  assert.deepEqual(
+    data.memberships.find((m) => m.id === memberships[1])!.counts,
+    {},
+  );
+  const edit = { addedAt: "2026-12-01", schedule, targetCount: 20 };
+  assert.equal((await api(`/memberships/${m.id}`, "PATCH", edit)).status, 200);
+  m = store.read().memberships.find((m) => m.id === memberships[0])!;
+  assert.equal(m.counts!["2026-12-02"], 5);
+  assert.equal(activityStats(board, m, "2026-12-04").percent, 2.5);
+  assert.equal(
+    (
+      await api(`/activities/${activity.id}`, "PATCH", {
+        ...activityBody,
+        targetCount: 30,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    store.read().memberships.find((m) => m.id === memberships[0])!.targetCount,
+    20,
+  );
+  const otherKind = { ...activityBody, kind: "simple", targetCount: undefined };
+  assert.equal(
+    (await api(`/activities/${activity.id}`, "PATCH", otherKind)).status,
+    409,
+  );
+  assert.equal(
+    (
+      await api(`/activities/${activity.id}`, "PATCH", {
+        ...otherKind,
+        confirmProgressChange: true,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await api(path, "PUT", { date: "2026-12-02", quantity: 5 })).status,
+    400,
+  );
+  assert.equal(
+    (
+      await api(`/activities/${activity.id}`, "PATCH", {
+        ...activityBody,
+        confirmProgressChange: true,
+      })
+    ).status,
+    200,
+  );
+  m = store.read().memberships.find((m) => m.id === memberships[0])!;
+  assert.equal(m.counts!["2026-12-02"], 5);
+  assert.equal(m.tracking, "quantity");
+  assert.equal(
+    (await api(`/memberships/${m.id}`, "PATCH", { ...edit, mode: "once" }))
+      .status,
+    409,
+  );
+  assert.equal(
+    (
+      await api(`/memberships/${m.id}`, "PATCH", {
+        ...edit,
+        mode: "once",
+        confirmModeChange: true,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await api(path, "PUT", { date: "2026-12-03", quantity: 5 })).status,
+    200,
+  );
+  assert.equal(
+    (await api(path, "PUT", { date: "2026-12-01", quantity: 5 })).status,
+    200,
+  );
+  m = store.read().memberships.find((m) => m.id === memberships[0])!;
+  assert.equal(activityStats(board, m, "2026-12-04").percent, 75);
+  assert.equal(
+    (await api(path, "PUT", { date: "2026-12-02", quantity: 0 })).status,
+    200,
+  );
+  assert.equal(
+    store.read().memberships.find((m) => m.id === memberships[0])!.counts![
+      "2026-12-02"
+    ],
+    undefined,
+  );
+  assert.equal(
+    (
+      await api(`/memberships/${m.id}`, "PATCH", {
+        ...edit,
+        mode: "repeating",
+        schedule: { type: "custom", dates: ["2026-12-01"], days: [] },
+        confirmModeChange: true,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await api(path, "PUT", { date: "2026-12-02", quantity: 5 })).status,
+    400,
+  );
+});

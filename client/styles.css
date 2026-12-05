@@ -3452,6 +3452,54 @@ h1 {
   color: #91a18e;
   font-size: 0.75rem;
 }
+.quantity-controls {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) 100px auto;
+  align-items: end;
+  gap: 12px;
+  max-width: 700px;
+  margin: 0 0 22px 88px;
+  padding: 16px;
+  background: #f5f8f3;
+  border-radius: 10px;
+}
+.quantity-controls label {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  font-size: 0.75rem;
+  color: #647d69;
+}
+.quantity-slider input {
+  width: 100%;
+  height: 36px;
+  margin: 0;
+  accent-color: #287c60;
+  cursor: pointer;
+}
+.quantity-number input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid #dce5dc;
+  border-radius: 6px;
+  background: white;
+  color: #294536;
+}
+.quantity-controls .field-hint {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+@media (max-width: 650px) {
+  .quantity-controls {
+    margin-left: 0;
+    grid-template-columns: minmax(90px, 1fr) 88px;
+  }
+  .quantity-controls button {
+    grid-column: 1 / -1;
+    justify-self: end;
+  }
+}
 .auth-error {
   background: #fff3ef;
   border: 1px solid #f0dad1;

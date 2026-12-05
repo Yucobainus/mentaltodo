@@ -13,8 +13,9 @@ export interface Activity {
   description: string;
   category: Category;
   icon: ActivityIcon;
-  kind: "simple" | "composite" | "timed";
+  kind: "simple" | "composite" | "timed" | "quantity";
   targetSeconds?: number;
+  targetCount?: number;
   subtasks: { id: string; title: string }[];
   content: string;
 }
@@ -54,9 +55,11 @@ export interface BoardActivity {
   mode?: CompletionMode;
   progress: Record<DateKey, ProgressEntry>;
   onceProgress?: Record<DateKey, ProgressEntry>;
-  tracking?: "time";
+  tracking?: "time" | "quantity";
   targetSeconds?: number;
   timeSessions?: TimeSession[];
+  targetCount?: number;
+  counts?: Record<DateKey, number>;
 }
 export interface AppData {
   version: 1;
@@ -83,4 +86,6 @@ export interface ActivityStats {
   missed: number;
   trackedMs?: number;
   targetMs?: number;
+  counted?: number;
+  targetCount?: number;
 }

@@ -48,7 +48,8 @@ test("real PostgreSQL authentication, sessions, isolation, and concurrent writes
     userA = "",
     boardId = "",
     onceMembershipId = "",
-    timedMembershipId = "";
+    timedMembershipId = "",
+    quantityMembershipId = "";
   const board = {
     title: "Private integration board",
     description: "",
@@ -377,6 +378,74 @@ test("real PostgreSQL authentication, sessions, isolation, and concurrent writes
       },
     );
     await t.test(
+      "quantities persist across concurrent daily writes and enforce ownership",
+      async () => {
+        const created = await call(
+          "/activities",
+          "POST",
+          {
+            title: "Count QA",
+            category: "Здоровье",
+            icon: "movement",
+            kind: "quantity",
+            targetCount: 10,
+          },
+          cookieA,
+        );
+        assert.equal(created.status, 201);
+        const activity = (
+          (await created.json()) as Bootstrap
+        ).data.activities.at(-1)!;
+        const attached = await call(
+          `/boards/${boardId}/activities`,
+          "POST",
+          {
+            activityId: activity.id,
+            addedAt: "2026-12-01",
+            schedule: { type: "daily", days: [], dates: [] },
+          },
+          cookieA,
+        );
+        assert.equal(attached.status, 201);
+        quantityMembershipId = (
+          (await attached.json()) as Bootstrap
+        ).data.memberships.at(-1)!.id;
+        const path = `/memberships/${quantityMembershipId}/progress`;
+        const responses = await Promise.all(
+          ["2026-12-02", "2026-12-03"].map((date) =>
+            call(path, "PUT", { date, quantity: 5 }, cookieA),
+          ),
+        );
+        assert.ok(responses.every((r) => r.status === 200));
+        assert.equal(
+          (
+            await call(
+              path,
+              "PUT",
+              { date: "2026-12-02", quantity: 999 },
+              cookieB,
+            )
+          ).status,
+          404,
+        );
+        assert.equal(
+          (
+            await call(
+              `/memberships/${quantityMembershipId}`,
+              "PATCH",
+              {
+                addedAt: "2026-12-01",
+                schedule: { type: "daily", days: [], dates: [] },
+                targetCount: 20,
+              },
+              cookieA,
+            )
+          ).status,
+          200,
+        );
+      },
+    );
+    await t.test(
       "sessions and data survive recreation of the auth instance and database pool",
       async () => {
         const reopenedPool = createPool(config.DATABASE_URL);
@@ -402,6 +471,15 @@ test("real PostgreSQL authentication, sessions, isolation, and concurrent writes
             (m) => m.id === timedMembershipId,
           )!;
           assert.equal(timed.timeSessions!.length, 1);
+          const quantity = restored.memberships.find(
+            (m) => m.id === quantityMembershipId,
+          )!;
+          assert.equal(quantity.tracking, "quantity");
+          assert.equal(quantity.targetCount, 20);
+          assert.deepEqual(quantity.counts, {
+            "2026-12-02": 5,
+            "2026-12-03": 5,
+          });
           assert.equal(
             timed.timeSessions![0].durations[0].durationMs,
             1500_000,

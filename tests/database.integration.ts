@@ -657,6 +657,152 @@ test("real PostgreSQL authentication, sessions, isolation, and concurrent writes
         }
       },
     );
+    await t.test(
+      "nested mixed activities preserve concurrent child history and ownership in PostgreSQL",
+      async () => {
+        const created = await call(
+          "/activities",
+          "POST",
+          {
+            title: "Sport QA",
+            kind: "group",
+            category: "Здоровье",
+            icon: "movement",
+            children: [
+              { title: "Pushups", kind: "quantity", targetCount: 10 },
+              {
+                title: "Cardio",
+                kind: "group",
+                children: [
+                  { title: "Run", kind: "timed", targetSeconds: 60 },
+                  { title: "Stretch", kind: "simple" },
+                ],
+              },
+            ],
+          },
+          cookieA,
+        );
+        assert.equal(created.status, 201);
+        const activity = (
+          (await created.json()) as Bootstrap
+        ).data.activities.at(-1)!;
+        const attached = await call(
+          `/boards/${boardId}/activities`,
+          "POST",
+          {
+            activityId: activity.id,
+            addedAt: "2026-12-01",
+            schedule: { type: "daily", days: [], dates: [] },
+          },
+          cookieA,
+        );
+        assert.equal(attached.status, 201);
+        const root = ((await attached.json()) as Bootstrap).data.memberships.at(
+          -1,
+        )!;
+        const quantity = root.children![0],
+          timed = root.children![1].children![0],
+          simple = root.children![1].children![1];
+        const session = {
+          id: randomUUID(),
+          source: "stopwatch",
+          durations: [{ date: "2026-12-02", durationMs: 30_000 }],
+        };
+        const responses = await Promise.all([
+          call(
+            `/memberships/${quantity.id}/progress`,
+            "PUT",
+            { date: "2026-12-02", quantity: 5 },
+            cookieA,
+          ),
+          call(
+            `/memberships/${timed.id}/time-sessions`,
+            "POST",
+            session,
+            cookieA,
+          ),
+          call(
+            `/memberships/${simple.id}/progress`,
+            "PUT",
+            { date: "2026-12-02", done: true },
+            cookieA,
+          ),
+        ]);
+        assert.ok(responses.every((r) => r.ok));
+        assert.equal(
+          (
+            await call(
+              `/memberships/${timed.id}/time-sessions`,
+              "POST",
+              session,
+              cookieA,
+            )
+          ).status,
+          200,
+        );
+        assert.equal(
+          (
+            await call(
+              `/memberships/${quantity.id}/progress`,
+              "PUT",
+              { date: "2026-12-02", quantity: 999 },
+              cookieB,
+            )
+          ).status,
+          404,
+        );
+        assert.equal(
+          (
+            await call(
+              `/activities/${activity.id}`,
+              "PATCH",
+              { ...activity, title: "Sport renamed" },
+              cookieA,
+            )
+          ).status,
+          200,
+        );
+        assert.equal(
+          (
+            await call(
+              `/memberships/${root.id}`,
+              "PATCH",
+              {
+                addedAt: "2026-12-01",
+                schedule: { type: "daily", days: [], dates: [] },
+                childTargets: [
+                  { activityId: quantity.activityId, targetCount: 20 },
+                ],
+              },
+              cookieA,
+            )
+          ).status,
+          200,
+        );
+        const reopenedPool = createPool(config.DATABASE_URL);
+        try {
+          const restored = await new PostgresStore(reopenedPool, userA).read();
+          const saved = restored.memberships.find((m) => m.id === root.id)!;
+          assert.equal(saved.children![0].id, quantity.id);
+          assert.equal(saved.children![0].targetCount, 20);
+          assert.equal(saved.children![0].counts!["2026-12-02"], 5);
+          assert.equal(saved.children![1].children![0].timeSessions!.length, 1);
+          assert.equal(
+            saved.children![1].children![0].timeSessions![0].durations[0]
+              .durationMs,
+            30_000,
+          );
+          assert.equal(
+            saved.children![1].children![1].progress["2026-12-02"].value,
+            1,
+          );
+          const board = restored.boards.find((b) => b.id === saved.boardId)!;
+          assert.equal(progressAt(board, saved, "2026-12-02")!.value, 0.5);
+        } finally {
+          await reopenedPool.end();
+        }
+      },
+    );
   } finally {
     server.closeAllConnections();
     await new Promise<void>((done, reject) =>

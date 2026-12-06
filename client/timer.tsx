@@ -13,6 +13,7 @@ import {
   type TimerState,
 } from "../shared/timer";
 import { clockLabel, durationLabel, isTimed } from "../shared/time";
+import { placements } from "../shared/tree";
 
 export function useTimer(userId: string) {
   const key = `mental-timer-v1:${userId}`;
@@ -127,30 +128,32 @@ export function TimerWidget({
   const [boardId, setBoardId] = useState("");
   const [membershipId, setMembershipId] = useState("");
   const [saveError, setSaveError] = useState("");
+  const allPlacements = placements(data);
   useEffect(() => {
     if (state?.status !== "stopped") return;
-    const target = data.memberships.find(
-      (m) => m.id === state.targetMembershipId,
-    );
+    const target = allPlacements.find(
+      (p) => p.membership.id === state.targetMembershipId,
+    )?.membership;
     setBoardId(target?.boardId ?? "");
     setMembershipId(target?.id ?? "");
     setSaveError("");
   }, [state?.id, state?.status, state?.targetMembershipId]);
-  const available = data.memberships.filter((m) => {
-    const activity = data.activities.find((a) => a.id === m.activityId);
-    const board = data.boards.find((b) => b.id === m.boardId);
-    return (
-      isTimed(m) &&
-      activity?.kind === "timed" &&
-      board &&
-      timer.durations.every(
-        (entry) =>
-          entry.date >= board.startDate &&
-          entry.date <= board.endDate &&
-          entry.date >= m.addedAt,
-      )
-    );
-  });
+  const available = allPlacements
+    .filter(({ membership: m, activity }) => {
+      const board = data.boards.find((b) => b.id === m.boardId);
+      return (
+        isTimed(m) &&
+        activity?.kind === "timed" &&
+        board &&
+        timer.durations.every(
+          (entry) =>
+            entry.date >= board.startDate &&
+            entry.date <= board.endDate &&
+            entry.date >= m.addedAt,
+        )
+      );
+    })
+    .map((p) => p.membership);
   const choices = available.filter((m) => m.boardId === boardId);
   const canSave =
     !!snapshot?.workMs && available.some((m) => m.id === membershipId);
@@ -340,8 +343,8 @@ export function TimerWidget({
                       {choices.map((m) => (
                         <option key={m.id} value={m.id}>
                           {
-                            data.activities.find((a) => a.id === m.activityId)
-                              ?.title
+                            allPlacements.find((p) => p.membership.id === m.id)
+                              ?.path
                           }
                         </option>
                       ))}

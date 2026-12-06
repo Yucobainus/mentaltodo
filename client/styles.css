@@ -3452,6 +3452,100 @@ h1 {
   color: #91a18e;
   font-size: 0.75rem;
 }
+.tree-editor {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.group-editor,
+.child-goals {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.child-editor {
+  border: 1px solid #dfe7df;
+  border-radius: 9px;
+  background: #fbfcfa;
+  min-width: 0;
+}
+.child-editor > summary {
+  cursor: pointer;
+  padding: 14px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.child-editor-body {
+  display: grid;
+  gap: 16px;
+  padding: 0 14px 14px;
+  min-width: 0;
+}
+.child-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+.child-steps {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.child-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.child-step input {
+  min-width: 0;
+}
+.activity-details.group-details {
+  padding-left: 0;
+  padding-right: 0;
+}
+.group-details > .activity-edit-actions,
+.group-details > .activity-description,
+.group-details > .detail-summary {
+  padding-left: 16px;
+  padding-right: 16px;
+}
+.activity-children {
+  margin: 14px 0 18px 16px;
+  padding-left: 12px;
+  border-left: 2px solid #dce8da;
+  min-width: 0;
+}
+.activity-children .activity-row.expanded {
+  margin: 0;
+  padding: 0;
+}
+.activity-children .activity-main {
+  gap: 10px;
+}
+.activity-children .activity-name > strong,
+.child-goals label {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 650px) {
+  .activity-children {
+    margin-left: 4px;
+    padding-left: 6px;
+  }
+  .activity-children .activity-main {
+    gap: 5px;
+  }
+  .activity-children .activity-details:not(.group-details) {
+    padding-left: 8px;
+    padding-right: 0;
+  }
+  .child-editor-body {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+}
 .library-actions {
   display: flex;
   align-items: center;

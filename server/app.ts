@@ -20,6 +20,22 @@ import {
 import type { DataStore } from "./store.js";
 import type { AuthAccess } from "./auth.js";
 import { MAX_COUNT } from "../shared/quantity.js";
+import {
+  activityNodes,
+  hasProgress,
+  membershipNodes,
+  placements,
+  structureChanged,
+} from "../shared/tree.js";
+import {
+  childSchema,
+  normalizeChildren,
+  validateTreeSize,
+  syncChildren,
+  childTargetsSchema,
+  applyChildTargets,
+  InvalidActivityTree,
+} from "./activity-tree.js";
 
 class HttpError extends Error {
   constructor(
@@ -82,7 +98,8 @@ const activityFields = z.object({
   description: z.string().trim().max(2000).default(""),
   category: z.enum(["Здоровье", "Развитие", "Забота о себе", "Личное"]),
   icon: z.enum(["book", "movement", "sun", "moon", "leaf", "code"]),
-  kind: z.enum(["simple", "composite", "timed", "quantity"]),
+  kind: z.enum(["simple", "composite", "timed", "quantity", "group"]),
+  children: z.array(childSchema(1)).max(20).optional(),
   targetSeconds: z.number().int().min(1).max(86400).optional(),
   targetCount: z.number().int().min(1).max(MAX_COUNT).optional(),
   subtasks: z
@@ -101,12 +118,15 @@ const validActivity = (value: {
   subtasks: unknown[];
   targetSeconds?: number;
   targetCount?: number;
+  children?: unknown[];
 }) =>
-  value.kind === "composite"
-    ? value.subtasks.length > 0
-    : value.kind === "quantity"
-      ? !!value.targetCount
-      : value.kind !== "timed" || !!value.targetSeconds;
+  value.kind === "group"
+    ? !!value.children?.length
+    : value.kind === "composite"
+      ? value.subtasks.length > 0
+      : value.kind === "quantity"
+        ? !!value.targetCount
+        : value.kind !== "timed" || !!value.targetSeconds;
 const activitySchema = activityFields.refine(
   validActivity,
   "Добавьте шаги составной активности или укажите цель по времени / количеству",
@@ -215,7 +235,7 @@ export function createApp(
     next();
   });
   app.all("/api/auth/{*path}", auth.handler);
-  app.use(express.json({ limit: "100kb" }));
+  app.use(express.json({ limit: "2mb" }));
   const snapshot = (data: AppData) => ({ data, today: clock() });
   app.get("/api/health", (_req, res) => res.json({ ok: true }));
   app.use("/api", async (req, res, next) => {
@@ -286,14 +306,20 @@ export function createApp(
   app.post("/api/activities", async (req, res) => {
     const input = activitySchema.parse(req.body);
     const data = await store(res).update((draft) => {
-      draft.activities.push({
+      const activity: Activity = {
         ...input,
         id: randomUUID(),
         subtasks:
           input.kind === "composite"
             ? input.subtasks.map((s) => ({ ...s, id: randomUUID() }))
             : [],
-      });
+        ...(input.kind === "group"
+          ? { children: normalizeChildren(input.children) }
+          : { children: undefined }),
+      };
+      if (activity.children === undefined) delete activity.children;
+      validateTreeSize(activity);
+      draft.activities.push(activity);
     });
     res.status(201).json(snapshot(data));
   });
@@ -331,27 +357,29 @@ export function createApp(
               seen.add(id);
               return { id, title: step.title };
             });
-      const structuralChange =
-        activity.kind !== input.kind ||
-        activity.subtasks.length !== subtasks.length ||
-        activity.subtasks.some((step) => !seen.has(step.id));
+      const nextActivity: Activity = {
+        ...activity,
+        ...input,
+        subtasks,
+        children:
+          input.kind === "group"
+            ? normalizeChildren(input.children, activity.children)
+            : activity.children,
+      };
+      if (nextActivity.children === undefined) delete nextActivity.children;
+      validateTreeSize(nextActivity);
+      const structuralChange = structureChanged(activity, nextActivity);
       const memberships = draft.memberships.filter(
         (m) => m.activityId === activity.id,
       );
       if (
         structuralChange &&
-        memberships.some(
-          (m) =>
-            Object.keys(m.progress).length ||
-            Object.keys(m.onceProgress ?? {}).length ||
-            m.timeSessions?.length ||
-            Object.keys(m.counts ?? {}).length,
-        ) &&
+        memberships.some(hasProgress) &&
         !confirmProgressChange
       )
         throw new HttpError(
           409,
-          "Изменение типа или состава шагов пересчитает прогресс на всех досках. Подтвердите изменение в редакторе.",
+          "Изменение типа, шагов или подактивностей пересчитает прогресс на всех досках. Подтвердите изменение в редакторе.",
         );
       if (
         structuralChange &&
@@ -390,9 +418,12 @@ export function createApp(
         } else if (input.kind === "quantity") {
           membership.tracking = "quantity";
           membership.targetCount ??= input.targetCount!;
+        } else if (input.kind === "group") {
+          membership.tracking = "group";
+          syncChildren(membership, nextActivity, activity);
         } else delete membership.tracking;
       }
-      Object.assign(activity, { ...input, subtasks });
+      Object.assign(activity, nextActivity);
     });
     res.json(snapshot(data));
   });
@@ -405,6 +436,7 @@ export function createApp(
         mode: completionModeSchema.default("repeating"),
         targetSeconds: z.number().int().min(1).max(86400).optional(),
         targetCount: z.number().int().min(1).max(MAX_COUNT).optional(),
+        childTargets: childTargetsSchema,
       })
       .parse(req.body);
     const data = await store(res).update((draft) => {
@@ -430,8 +462,9 @@ export function createApp(
         throw new HttpError(409, "Активность уже есть на этой доске");
       if (input.addedAt < board.startDate || input.addedAt > board.endDate)
         throw new HttpError(400, "Дата добавления должна быть в периоде доски");
-      draft.memberships.push({
-        ...input,
+      const { childTargets, ...fields } = input;
+      const membership: BoardActivity = {
+        ...fields,
         id: randomUUID(),
         boardId: board.id,
         progress: {},
@@ -450,7 +483,11 @@ export function createApp(
               counts: {},
             }
           : {}),
-      });
+        ...(activity.kind === "group" ? { tracking: "group" as const } : {}),
+      };
+      syncChildren(membership, activity);
+      applyChildTargets(membership, activity, childTargets);
+      draft.memberships.push(membership);
     });
     res.status(201).json(snapshot(data));
   });
@@ -461,6 +498,7 @@ export function createApp(
         addedAt: dateSchema,
         mode: completionModeSchema.optional(),
         confirmModeChange: z.boolean().default(false),
+        childTargets: childTargetsSchema,
         targetSeconds: z.number().int().min(1).max(86400).optional(),
         targetCount: z.number().int().min(1).max(MAX_COUNT).optional(),
       })
@@ -488,10 +526,7 @@ export function createApp(
       const mode = input.mode ?? membership.mode ?? "repeating";
       if (
         mode !== (membership.mode ?? "repeating") &&
-        (Object.keys(membership.progress).length ||
-          Object.keys(membership.onceProgress ?? {}).length ||
-          membership.timeSessions?.length ||
-          Object.keys(membership.counts ?? {}).length) &&
+        hasProgress(membership) &&
         !input.confirmModeChange
       )
         throw new HttpError(
@@ -501,7 +536,8 @@ export function createApp(
       if (
         mode === "once" &&
         activity.kind !== "timed" &&
-        activity.kind !== "quantity"
+        activity.kind !== "quantity" &&
+        activity.kind !== "group"
       ) {
         const activity = draft.activities.find(
           (a) => a.id === membership.activityId,
@@ -526,6 +562,20 @@ export function createApp(
         membership.targetCount =
           input.targetCount ?? membership.targetCount ?? activity.targetCount!;
       }
+      const definitions = activityNodes(activity);
+      for (const child of membershipNodes(membership).slice(1)) {
+        child.addedAt = membership.addedAt;
+        child.schedule = membership.schedule;
+        const definition = definitions.find((a) => a.id === child.activityId);
+        if (
+          mode === "once" &&
+          definition &&
+          ["simple", "composite"].includes(definition.kind)
+        )
+          initializeOnceProgress(board, child, definition, clock());
+        child.mode = mode;
+      }
+      applyChildTargets(membership, activity, input.childTargets);
     });
     res.json(snapshot(data));
   });
@@ -556,7 +606,7 @@ export function createApp(
     );
     let created = true;
     const data = await store(res).update((draft) => {
-      for (const owner of draft.memberships) {
+      for (const owner of draft.memberships.flatMap(membershipNodes)) {
         const existing = owner.timeSessions?.find(
           (session) => session.id === input.id,
         );
@@ -573,12 +623,12 @@ export function createApp(
         created = false;
         return;
       }
-      const membership = draft.memberships.find((m) => m.id === req.params.id);
-      if (!membership)
+      const placement = placements(draft).find(
+        (p) => p.membership.id === req.params.id,
+      );
+      if (!placement)
         throw new HttpError(404, "Активность на доске не найдена");
-      const activity = draft.activities.find(
-        (a) => a.id === membership.activityId,
-      )!;
+      const { membership, activity } = placement;
       const board = draft.boards.find((b) => b.id === membership.boardId)!;
       if (activity.kind !== "timed" || membership.tracking !== "time")
         throw new HttpError(400, "Выберите активность с учётом времени");
@@ -617,13 +667,18 @@ export function createApp(
       )
       .parse(req.body);
     const data = await store(res).update((draft) => {
-      const membership = draft.memberships.find((m) => m.id === req.params.id);
-      if (!membership)
+      const placement = placements(draft).find(
+        (p) => p.membership.id === req.params.id,
+      );
+      if (!placement)
         throw new HttpError(404, "Активность на доске не найдена");
+      const { membership, activity } = placement;
       const board = draft.boards.find((b) => b.id === membership.boardId)!;
-      const activity = draft.activities.find(
-        (a) => a.id === membership.activityId,
-      )!;
+      if (activity.kind === "group")
+        throw new HttpError(
+          400,
+          "Прогресс группы складывается из подактивностей",
+        );
       if (activity.kind === "timed")
         throw new HttpError(
           400,
@@ -695,6 +750,17 @@ export function createApp(
     next(new HttpError(404, "Метод API не найден")),
   );
   const handleError: ErrorRequestHandler = (error, _req, res, _next) => {
+    if (error?.type === "entity.too.large") {
+      res.status(413).json({
+        error:
+          "Слишком большой объём данных. Сократите описания и заметки подактивностей.",
+      });
+      return;
+    }
+    if (error instanceof InvalidActivityTree) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
     if (error instanceof z.ZodError) {
       res.status(400).json({
         error: error.issues[0]?.message ?? "Проверьте введённые данные",

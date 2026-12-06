@@ -20,6 +20,7 @@ import {
   countTarget,
   countThrough,
 } from "./quantity.js";
+import { isGroup } from "./tree.js";
 
 export const toDate = (key: DateKey) => new Date(`${key}T00:00:00.000Z`);
 export const dateKey = (date: Date) => date.toISOString().slice(0, 10);
@@ -81,6 +82,19 @@ export function progressAt(
   membership: BoardActivity,
   date: DateKey,
 ): ProgressEntry | undefined {
+  if (isGroup(membership)) {
+    const children = membership.children ?? [];
+    if (!children.length) return undefined;
+    return {
+      value:
+        children.reduce(
+          (sum, child) =>
+            sum + Math.min(1, progressAt(board, child, date)?.value ?? 0),
+          0,
+        ) / children.length,
+      completedSubtasks: [],
+    };
+  }
   if (isQuantity(membership)) {
     const count = countAt(board, membership, date);
     return count > 0
@@ -107,7 +121,7 @@ export function canEditProgress(
   membership: BoardActivity,
   date: DateKey,
 ) {
-  if (isTimed(membership)) return false;
+  if (isTimed(membership) || isGroup(membership)) return false;
   if (!inActivityPeriod(board, membership, date)) return false;
   if (membership.mode !== "once")
     return matchesSchedule(date, membership.schedule);
@@ -119,8 +133,17 @@ export function progressOnDay(
   board: Board,
   membership: BoardActivity,
   date: DateKey,
-) {
+): number {
   if (!inActivityPeriod(board, membership, date)) return 0;
+  if (isGroup(membership)) {
+    const children = membership.children ?? [];
+    return children.length
+      ? children.reduce(
+          (sum, child) => sum + Math.min(1, progressOnDay(board, child, date)),
+          0,
+        ) / children.length
+      : 0;
+  }
   if (isQuantity(membership))
     return countOnDate(membership, date) / countTarget(membership);
   if (isTimed(membership))
@@ -147,11 +170,13 @@ export function isPlanned(
     return (
       inActivityPeriod(board, membership, date) &&
       ((progressAt(board, membership, date)?.value ?? 0) < 1 ||
-        (isQuantity(membership)
-          ? countOnDate(membership, date) > 0
-          : isTimed(membership)
-            ? timeOnDate(membership, date) > 0
-            : (membership.onceProgress?.[date]?.value ?? 0) >= 1))
+        (isGroup(membership)
+          ? progressOnDay(board, membership, date) > 0
+          : isQuantity(membership)
+            ? countOnDate(membership, date) > 0
+            : isTimed(membership)
+              ? timeOnDate(membership, date) > 0
+              : (membership.onceProgress?.[date]?.value ?? 0) >= 1))
     );
   }
   return (
@@ -166,6 +191,47 @@ export function activityStats(
   membership: BoardActivity,
   today: DateKey,
 ): ActivityStats {
+  if (isGroup(membership)) {
+    const dates = plannedDates(board, membership);
+    const children = (membership.children ?? []).map((child) =>
+      activityStats(board, child, today),
+    );
+    const percent = children.length
+      ? children.reduce((sum, child) => sum + Math.min(100, child.percent), 0) /
+        children.length
+      : 0;
+    let bestStreak = 0,
+      currentStreak = 0;
+    if (membership.mode !== "once")
+      for (const date of dates.filter((day) => day <= today)) {
+        if ((progressAt(board, membership, date)?.value ?? 0) >= 1)
+          currentStreak++;
+        else if (date !== today) currentStreak = 0;
+        bestStreak = Math.max(bestStreak, currentStreak);
+      }
+    const start =
+      board.startDate > membership.addedAt
+        ? board.startDate
+        : membership.addedAt;
+    const period =
+      membership.mode === "once" && dates.length
+        ? dateRange(start, board.endDate)
+        : dates;
+    return {
+      planned: dates.length,
+      completed: (dates.length * percent) / 100,
+      percent,
+      expectedPercent: period.length
+        ? (period.filter((day) => day <= today).length / period.length) * 100
+        : 0,
+      bestStreak,
+      currentStreak,
+      missed: children.length
+        ? children.reduce((sum, child) => sum + child.missed, 0) /
+          children.length
+        : 0,
+    };
+  }
   if (isTimed(membership) || isQuantity(membership)) {
     const dates = plannedDates(board, membership);
     const elapsed = dates.filter((date) => date <= today);

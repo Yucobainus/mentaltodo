@@ -12,6 +12,22 @@ import type {
 import { dateKey, toDate } from "../shared/stats";
 import { ActivityGlyph, Modal, weekdays } from "./ui";
 import { MAX_COUNT } from "../shared/quantity";
+import {
+  hasProgress as hasMembershipProgress,
+  MAX_ACTIVITY_NODES,
+} from "../shared/tree";
+import {
+  TreeEditor,
+  childDraft,
+  childPayload,
+  changedChildren,
+  validDrafts,
+  draftCount,
+  ChildGoals,
+  defaultChildGoals,
+  goalNodes,
+  validChildGoals,
+} from "./tree-editor";
 
 const validCount = (value: number) =>
   Number.isInteger(value) && value >= 1 && value <= MAX_COUNT;
@@ -208,6 +224,9 @@ export function ActivityForm({
     (activity?.targetSeconds ?? 3600) / 60,
   );
   const [targetCount, setTargetCount] = useState(activity?.targetCount ?? 10);
+  const [children, setChildren] = useState(
+    () => activity?.children?.map(childDraft) ?? [],
+  );
   const [subtasks, setSubtasks] = useState("");
   const [steps, setSteps] = useState<
     { id?: string; title: string; key: string }[]
@@ -222,7 +241,8 @@ export function ActivityForm({
       effectiveSteps.length !== activity.subtasks.length ||
       activity.subtasks.some(
         (step) => !effectiveSteps.some((s) => s.id === step.id),
-      ));
+      ) ||
+      (kind === "group" && changedChildren(activity.children, children)));
   function moveStep(index: number, offset: number) {
     setSteps((current) => {
       const next = [...current];
@@ -242,6 +262,13 @@ export function ActivityForm({
           category,
           icon,
           kind,
+          ...(kind === "group"
+            ? {
+                children: children.map((child) =>
+                  childPayload(child, category, icon),
+                ),
+              }
+            : {}),
           ...(kind === "quantity" ? { targetCount } : {}),
           ...(kind === "timed"
             ? { targetSeconds: Math.round(targetMinutes * 60) }
@@ -338,8 +365,25 @@ export function ActivityForm({
           <option value="composite">Составная — несколько шагов</option>
           <option value="timed">С учётом времени</option>
           <option value="quantity">По количеству</option>
+          <option value="group">Группа подактивностей</option>
         </select>
       </label>
+      {kind === "group" && (
+        <fieldset className="group-editor">
+          <legend>Подактивности</legend>
+          <p className="field-hint">
+            У каждой — свой тип и цель. Прогресс группы равен среднему прогрессу
+            её подактивностей. Можно вкладывать группы друг в друга. Здесь
+            задаются цели по умолчанию; цели существующей доски меняются в её
+            настройках.
+          </p>
+          <TreeEditor
+            items={children}
+            change={setChildren}
+            total={draftCount(children)}
+          />
+        </fieldset>
+      )}
       {kind === "quantity" && (
         <CountGoal
           value={targetCount}
@@ -463,10 +507,12 @@ export function ActivityForm({
       {needsConfirmation && (
         <div className="progress-change-notice">
           <p>
-            {kind === "timed" ||
-            activity?.kind === "timed" ||
-            kind === "quantity" ||
-            activity?.kind === "quantity" ? (
+            {kind === "group" || activity?.kind === "group" ? (
+              "Изменение структуры пересчитает прогресс группы на всех досках. Удалённые подактивности потеряют свою историю; новые начнутся с нуля. Переименование и перестановка сохраняют результаты. Количества и время сохраняются при смене типа и снова учитываются при возврате к нему."
+            ) : kind === "timed" ||
+              activity?.kind === "timed" ||
+              kind === "quantity" ||
+              activity?.kind === "quantity" ? (
               "Смена типа изменит способ расчёта прогресса на всех досках. Сессии времени и сохранённые количества не удаляются и снова доступны при возврате к соответствующему типу. Отметки других типов автоматически в них не превращаются."
             ) : (
               <>
@@ -497,6 +543,9 @@ export function ActivityForm({
           disabled={
             busy ||
             !title.trim() ||
+            (kind === "group" &&
+              (!validDrafts(children) ||
+                draftCount(children) >= MAX_ACTIVITY_NODES)) ||
             (kind === "quantity" && !validCount(targetCount)) ||
             (kind === "timed" &&
               (!Number.isFinite(targetMinutes) ||
@@ -578,6 +627,9 @@ export function AddActivityForm({
   const [targetCount, setTargetCount] = useState(
     membership?.targetCount ?? selectedActivity?.targetCount ?? 10,
   );
+  const [childGoals, setChildGoals] = useState(() =>
+    defaultChildGoals(selectedActivity, membership),
+  );
   const [search, setSearch] = useState("");
   const [schedule, setSchedule] = useState<Schedule>(
     membership?.schedule ?? {
@@ -593,10 +645,7 @@ export function AddActivityForm({
   const needsModeConfirmation =
     !!membership &&
     mode !== (membership.mode ?? "repeating") &&
-    (Object.keys(membership.progress).length > 0 ||
-      Object.keys(membership.onceProgress ?? {}).length > 0 ||
-      !!membership.timeSessions?.length ||
-      Object.keys(membership.counts ?? {}).length > 0);
+    hasMembershipProgress(membership);
   const [addedAt, setAddedAt] = useState(
     membership?.addedAt ??
       (board && today < board.startDate
@@ -629,6 +678,7 @@ export function AddActivityForm({
         setActivityId(nextAvailable[0]?.id ?? "");
         setTargetMinutes((nextAvailable[0]?.targetSeconds ?? 3600) / 60);
         setTargetCount(nextAvailable[0]?.targetCount ?? 10);
+        setChildGoals(defaultChildGoals(nextAvailable[0]));
       }
     }
   }
@@ -653,6 +703,18 @@ export function AddActivityForm({
               : planned,
           addedAt,
           mode,
+          ...(selectedActivity?.kind === "group"
+            ? {
+                childTargets: goalNodes(selectedActivity).map(
+                  ({ activity: child }) => ({
+                    activityId: child.id,
+                    ...(child.kind === "timed"
+                      ? { targetSeconds: Math.round(childGoals[child.id] * 60) }
+                      : { targetCount: childGoals[child.id] }),
+                  }),
+                ),
+              }
+            : {}),
           ...(selectedActivity?.kind === "quantity" ? { targetCount } : {}),
           ...(selectedActivity?.kind === "timed"
             ? { targetSeconds: Math.round(targetMinutes * 60) }
@@ -740,6 +802,7 @@ export function AddActivityForm({
                     setActivityId(activity.id);
                     setTargetMinutes((activity.targetSeconds ?? 3600) / 60);
                     setTargetCount(activity.targetCount ?? 10);
+                    setChildGoals(defaultChildGoals(activity));
                   }}
                 />
                 <ActivityGlyph icon={activity.icon} />
@@ -781,6 +844,14 @@ export function AddActivityForm({
             <option value="once">Однократная</option>
           </select>
         </label>
+        {selectedActivity?.kind === "group" && (
+          <ChildGoals
+            activity={selectedActivity}
+            values={childGoals}
+            change={setChildGoals}
+            once={mode === "once"}
+          />
+        )}
         {selectedActivity?.kind === "quantity" && (
           <CountGoal
             value={targetCount}
@@ -814,6 +885,7 @@ export function AddActivityForm({
         )}
         {mode === "once" &&
           selectedActivity?.kind !== "timed" &&
+          selectedActivity?.kind !== "group" &&
           selectedActivity?.kind !== "quantity" && (
             <p className="field-hint">
               Один чек-лист на весь период доски. Выполненные шаги сохраняются
@@ -911,15 +983,17 @@ export function AddActivityForm({
         {needsModeConfirmation && (
           <div className="progress-change-notice">
             <p>
-              {selectedActivity?.kind === "quantity"
-                ? "Сохранённые количества останутся. У повторяющейся активности общая цель равна цели дня × числу запланированных дней; у однократной — одной общей цели на доску. Ежедневные результаты складываются в обоих режимах."
-                : selectedActivity?.kind === "timed"
-                  ? "Сохранённое время останется. У повторяющейся активности общая цель равна цели дня × числу запланированных дней; у однократной — одной общей цели на доску."
-                  : mode === "once"
-                    ? membership?.onceProgress !== undefined
-                      ? "Сохранённый однократный чек-лист будет восстановлен. Дневные отметки останутся в истории повторяющегося режима."
-                      : "Ранее выполненные шаги будут объединены в один чек-лист. Исходные дневные отметки сохранятся для возврата к повторяющемуся режиму."
-                    : "Будут восстановлены дневные отметки повторяющегося режима. Однократный чек-лист сохранится отдельно; его выполнение не переносится на каждый день."}
+              {selectedActivity?.kind === "group"
+                ? "Режим изменится у всей группы, включая вложенные подактивности. В однократном режиме шаги, количество и время накапливаются к общей цели периода; в повторяющемся используются цели запланированных дней. История сохраняется."
+                : selectedActivity?.kind === "quantity"
+                  ? "Сохранённые количества останутся. У повторяющейся активности общая цель равна цели дня × числу запланированных дней; у однократной — одной общей цели на доску. Ежедневные результаты складываются в обоих режимах."
+                  : selectedActivity?.kind === "timed"
+                    ? "Сохранённое время останется. У повторяющейся активности общая цель равна цели дня × числу запланированных дней; у однократной — одной общей цели на доску."
+                    : mode === "once"
+                      ? membership?.onceProgress !== undefined
+                        ? "Сохранённый однократный чек-лист будет восстановлен. Дневные отметки останутся в истории повторяющегося режима."
+                        : "Ранее выполненные шаги будут объединены в один чек-лист. Исходные дневные отметки сохранятся для возврата к повторяющемуся режиму."
+                      : "Будут восстановлены дневные отметки повторяющегося режима. Однократный чек-лист сохранится отдельно; его выполнение не переносится на каждый день."}
             </p>
             <label className="confirmation-check">
               <input
@@ -958,6 +1032,8 @@ export function AddActivityForm({
               busy ||
               !board ||
               !activityId ||
+              (selectedActivity?.kind === "group" &&
+                !validChildGoals(selectedActivity, childGoals)) ||
               (selectedActivity?.kind === "quantity" &&
                 !validCount(targetCount)) ||
               (selectedActivity?.kind === "timed" &&

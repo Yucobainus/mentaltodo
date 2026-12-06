@@ -71,6 +71,13 @@ import {
 import { QuantityInput } from "./quantity";
 import { DeleteConfirmation, type DeleteTarget } from "./delete";
 import {
+  activityNodes,
+  hasProgress as hasMembershipProgress,
+  isGroup,
+  membershipNodes,
+  placements,
+} from "../shared/tree";
+import {
   durationLabel,
   isTimed,
   targetMilliseconds,
@@ -227,11 +234,12 @@ function ActivityRow({
   today,
   busy,
   mutate,
-  expanded,
-  toggleExpanded,
+  expandedIds,
+  toggle,
   editPlacement,
   editActivity,
   timer,
+  nested = false,
 }: {
   activity: Activity;
   membership: BoardActivity;
@@ -240,16 +248,20 @@ function ActivityRow({
   today: string;
   busy: boolean;
   mutate: (path: string, method: string, body: unknown) => Promise<boolean>;
-  expanded: boolean;
-  toggleExpanded: () => void;
+  expandedIds: string[];
+  toggle: (id: string) => void;
   editPlacement: () => void;
   editActivity: () => void;
   timer: TimerController;
+  nested?: boolean;
 }) {
+  const expanded = expandedIds.includes(membership.id);
+  const toggleExpanded = () => toggle(membership.id);
   const stats = activityStats(board, membership, today);
   const oneTime = membership.mode === "once";
   const timed = isTimed(membership);
   const quantity = isQuantity(membership);
+  const group = isGroup(membership);
   const runningHere =
     timer.state?.targetMembershipId === membership.id &&
     timer.state.status !== "stopped";
@@ -274,6 +286,7 @@ function ActivityRow({
   const scheduled = isPlanned(board, membership, date);
   const historical =
     !timed &&
+    !group &&
     oneTime &&
     inActivityPeriod(board, membership, date) &&
     !canEditProgress(board, membership, date);
@@ -286,16 +299,24 @@ function ActivityRow({
       className={`activity-row ${expanded ? "expanded" : ""} ${value >= 1 ? "completed-row" : ""}`}
     >
       <div className="activity-main">
-        {timed || quantity ? (
+        {timed || quantity || group ? (
           <span
             className="time-activity-status"
             title={
-              quantity
-                ? "Активность по количеству"
-                : "Активность с учётом времени"
+              group
+                ? "Группа подактивностей"
+                : quantity
+                  ? "Активность по количеству"
+                  : "Активность с учётом времени"
             }
           >
-            {quantity ? <Hash size={20} /> : <Clock3 size={20} />}
+            {group ? (
+              <Layers size={20} />
+            ) : quantity ? (
+              <Hash size={20} />
+            ) : (
+              <Clock3 size={20} />
+            )}
           </span>
         ) : (
           <DayCheck
@@ -321,6 +342,12 @@ function ActivityRow({
         >
           <strong>{activity.title}</strong>
           <span>
+            {group && (
+              <>
+                {activity.children?.length ?? 0} подактивности
+                <span className="meta-divider">·</span>
+              </>
+            )}
             {quantity && (
               <>
                 {number(countAt(board, membership, date))} /{" "}
@@ -399,7 +426,10 @@ function ActivityRow({
         />
       )}
       {expanded && (
-        <div className="activity-details" id={`details-${membership.id}`}>
+        <div
+          className={`activity-details ${group ? "group-details" : ""}`}
+          id={`details-${membership.id}`}
+        >
           <div className="activity-edit-actions">
             <button
               className="text-button"
@@ -415,13 +445,45 @@ function ActivityRow({
               disabled={busy}
             >
               <Pencil size={16} />
-              Редактировать активность
+              {nested ? "Редактировать всю группу" : "Редактировать активность"}
             </button>
           </div>
-          <p className="activity-description">
-            {activity.description || "У этой активности пока нет описания."}
-          </p>
-          {oneTime && !timed && !quantity && (
+          {(!nested || activity.description) && (
+            <p className="activity-description">
+              {activity.description || "У этой активности пока нет описания."}
+            </p>
+          )}
+          {group && (
+            <div
+              className="activity-children"
+              aria-label={`Подактивности: ${activity.title}`}
+            >
+              {(activity.children ?? []).map((child) => {
+                const childMembership = membership.children?.find(
+                  (m) => m.activityId === child.id,
+                );
+                return childMembership ? (
+                  <ActivityRow
+                    key={childMembership.id}
+                    activity={child}
+                    membership={childMembership}
+                    board={board}
+                    date={date}
+                    today={today}
+                    busy={busy}
+                    mutate={mutate}
+                    timer={timer}
+                    editPlacement={editPlacement}
+                    editActivity={editActivity}
+                    expandedIds={expandedIds}
+                    toggle={toggle}
+                    nested
+                  />
+                ) : null;
+              })}
+            </div>
+          )}
+          {oneTime && !timed && !quantity && !group && (
             <p className="field-hint">
               Общий чек-лист этой доски. Выполненные шаги сохраняются между
               днями.
@@ -533,13 +595,15 @@ function ActivityRow({
               ))}
             </div>
           )}
-          <Notes
-            activity={activity}
-            busy={busy}
-            save={(content) =>
-              mutate(`/activities/${activity.id}/notes`, "PATCH", { content })
-            }
-          />
+          {!nested && (
+            <Notes
+              activity={activity}
+              busy={busy}
+              save={(content) =>
+                mutate(`/activities/${activity.id}/notes`, "PATCH", { content })
+              }
+            />
+          )}
           <div className="detail-summary">
             {!oneTime && (
               <span>
@@ -653,6 +717,19 @@ export default function App() {
     try {
       const response = await request(path, method, body);
       setSnapshot(response);
+      const timerTarget = timer.state?.targetMembershipId;
+      if (
+        timerTarget &&
+        !placements(response.data).some(
+          (p) =>
+            p.membership.id === timerTarget &&
+            p.activity.kind === "timed" &&
+            isTimed(p.membership),
+        )
+      ) {
+        timer.detachTargets([timerTarget]);
+        timer.setOpen(true);
+      }
       if (path === "/boards" && method === "POST") {
         const created = response.data.boards[response.data.boards.length - 1];
         setBoardId(created.id);
@@ -667,7 +744,9 @@ export default function App() {
         }
         setExpanded((current) =>
           current.filter((id) =>
-            response.data.memberships.some((m) => m.id === id),
+            response.data.memberships
+              .flatMap(membershipNodes)
+              .some((m) => m.id === id),
           ),
         );
         if (
@@ -744,7 +823,9 @@ export default function App() {
   const rows = memberships.filter((m) => {
     const activity = data.activities.find((a) => a.id === m.activityId)!;
     return (
-      activity.title
+      activityNodes(activity)
+        .map((a) => a.title)
+        .join(" ")
         .toLocaleLowerCase("ru")
         .includes(search.toLocaleLowerCase("ru")) &&
       (filter === "all" || (board && isPlanned(board, m, date)))
@@ -789,6 +870,7 @@ export default function App() {
               ? m.activityId === deleting.id
               : m.id === deleting.id,
         )
+        .flatMap(membershipNodes)
         .map((m) => m.id)
     : [];
   const timerAffected =
@@ -1258,12 +1340,12 @@ export default function App() {
                           openDialog("edit-membership");
                         }}
                         editActivity={() => editActivity(membership.activityId)}
-                        expanded={expanded.includes(membership.id)}
-                        toggleExpanded={() =>
+                        expandedIds={expanded}
+                        toggle={(membershipId) =>
                           setExpanded((current) =>
-                            current.includes(membership.id)
-                              ? current.filter((id) => id !== membership.id)
-                              : [...current, membership.id],
+                            current.includes(membershipId)
+                              ? current.filter((id) => id !== membershipId)
+                              : [...current, membershipId],
                           )
                         }
                       />
@@ -1391,13 +1473,15 @@ export default function App() {
                           </div>
                           <div className="library-card-bottom">
                             <span>
-                              {activity.kind === "composite"
-                                ? `${activity.subtasks.length} шага · `
-                                : activity.kind === "timed"
-                                  ? "Учёт времени · "
-                                  : activity.kind === "quantity"
-                                    ? "По количеству · "
-                                    : ""}
+                              {activity.kind === "group"
+                                ? `${activity.children?.length ?? 0} подактивности · `
+                                : activity.kind === "composite"
+                                  ? `${activity.subtasks.length} шага · `
+                                  : activity.kind === "timed"
+                                    ? "Учёт времени · "
+                                    : activity.kind === "quantity"
+                                      ? "По количеству · "
+                                      : ""}
                               На досках: {count}
                             </span>
                             <button
@@ -1486,10 +1570,7 @@ export default function App() {
                       hasProgress={data.memberships.some(
                         (m) =>
                           m.activityId === editingActivity.id &&
-                          (Object.keys(m.progress).length > 0 ||
-                            Object.keys(m.onceProgress ?? {}).length > 0 ||
-                            !!m.timeSessions?.length ||
-                            Object.keys(m.counts ?? {}).length > 0),
+                          hasMembershipProgress(m),
                       )}
                       submit={mutate}
                       busy={busy}

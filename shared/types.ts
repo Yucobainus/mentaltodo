@@ -13,11 +13,12 @@ export interface Activity {
   description: string;
   category: Category;
   icon: ActivityIcon;
-  kind: "simple" | "composite" | "timed" | "quantity";
+  kind: "simple" | "composite" | "timed" | "quantity" | "group";
   targetSeconds?: number;
   targetCount?: number;
   subtasks: { id: string; title: string }[];
   content: string;
+  children?: Activity[];
 }
 export interface Board {
   id: string;
@@ -55,11 +56,12 @@ export interface BoardActivity {
   mode?: CompletionMode;
   progress: Record<DateKey, ProgressEntry>;
   onceProgress?: Record<DateKey, ProgressEntry>;
-  tracking?: "time" | "quantity";
+  tracking?: "time" | "quantity" | "group";
   targetSeconds?: number;
   timeSessions?: TimeSession[];
   targetCount?: number;
   counts?: Record<DateKey, number>;
+  children?: BoardActivity[];
 }
 export interface AppData {
   version: 1;

@@ -288,6 +288,12 @@ function ActivityRow({
   const entry = progressAt(board, membership, date);
   const performance = performanceAt(board, membership, date);
   const value = performance.clean;
+  const trackingLabel = group
+    ? "Группа подактивностей"
+    : quantity
+      ? "Активность по количеству"
+      : "Активность с учётом времени";
+  const completionLabel = value >= 1 ? "Выполнено" : "Ещё не выполнено";
   const scheduled = isPlanned(board, membership, date);
   const historical =
     !timed &&
@@ -307,13 +313,9 @@ function ActivityRow({
         {timed || quantity || group ? (
           <span
             className="time-activity-status"
-            title={
-              group
-                ? "Группа подактивностей"
-                : quantity
-                  ? "Активность по количеству"
-                  : "Активность с учётом времени"
-            }
+            role="img"
+            aria-label={`${activity.title}: ${completionLabel.toLowerCase()}${oneTime ? "" : " за выбранный день"}`}
+            title={`${trackingLabel} · ${completionLabel}`}
           >
             {group ? (
               <Layers size={20} />
@@ -321,6 +323,11 @@ function ActivityRow({
               <Hash size={20} />
             ) : (
               <Clock3 size={20} />
+            )}
+            {value >= 1 && (
+              <span className="activity-completion-check" aria-hidden="true">
+                <Check size={10} strokeWidth={3} />
+              </span>
             )}
           </span>
         ) : (

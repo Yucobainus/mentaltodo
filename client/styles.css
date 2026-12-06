@@ -875,11 +875,26 @@ h1 {
   margin-bottom: 18px;
 }
 .time-activity-status {
+  position: relative;
   width: 21px;
+  height: 24px;
   display: grid;
   place-items: center;
   flex-shrink: 0;
   color: #31866c;
+}
+.activity-completion-check {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #28785c;
+  color: #fff;
 }
 .activity-time-controls {
   display: grid;

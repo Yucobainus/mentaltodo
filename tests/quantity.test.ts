@@ -31,16 +31,18 @@ const member = (extra: Partial<BoardActivity> = {}): BoardActivity => ({
   ...extra,
 });
 
-test("quantity contributions are proportional: 5, 10, 100 out of a period goal of 100", () => {
-  for (const [count, percent] of [
-    [5, 5],
-    [10, 10],
-    [100, 100],
-    [150, 100],
+test("quantity contributions cap the clean daily result and retain all surplus separately", () => {
+  for (const [count, percent, extra] of [
+    [5, 5, 0],
+    [10, 10, 0],
+    [100, 10, 90],
+    [150, 10, 140],
   ]) {
     const m = member({ counts: { "2026-12-01": count } });
     const result = activityStats(board, m, board.endDate);
     assert.equal(result.percent, percent);
+    assert.equal(result.overdonePercent, extra);
+    assert.equal(result.totalPercent, percent + extra);
     assert.equal(result.counted, count);
     assert.equal(result.targetCount, 100);
     assert.equal(boardStats(board, [m], board.endDate).percent, percent);
@@ -73,10 +75,12 @@ test("goals follow schedule and start date; saved quantities survive goal and sc
   const stats = activityStats(board, m, "2026-12-04");
   assert.equal(stats.targetCount, 20);
   assert.equal(stats.counted, 25);
-  assert.equal(stats.percent, 100);
+  assert.equal(stats.percent, 25);
+  assert.equal(stats.overdonePercent, 100);
+  assert.equal(stats.totalPercent, 125);
   assert.equal(
     activityStats(board, { ...m, targetCount: 50 }, "2026-12-04").percent,
-    25,
+    5,
   );
   assert.equal(canEditProgress(board, m, "2026-12-03"), false);
 });

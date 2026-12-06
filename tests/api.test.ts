@@ -683,7 +683,7 @@ test("changing a time goal or activity type preserves sessions and board-specifi
   let m = data.memberships.find((m) => m.id === members[0].id)!;
   assert.equal(
     activityStats(data.boards.find((b) => b.id === m.boardId)!, m, "2026-12-04")
-      .percent,
+      .totalPercent,
     50,
   );
   assert.equal(

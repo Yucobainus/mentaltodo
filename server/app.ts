@@ -11,9 +11,11 @@ import type {
 } from "../shared/types.js";
 import {
   canEditProgress,
+  baseProgressAt,
+  performanceAt,
+  matchesSchedule,
   inActivityPeriod,
   isPlanned,
-  progressAt,
   todayKey,
   toDate,
 } from "../shared/stats.js";
@@ -650,6 +652,82 @@ export function createApp(
     });
     res.status(created ? 201 : 200).json(snapshot(data));
   });
+  app.put(
+    "/api/memberships/:id/repetitions/:repetitionId",
+    async (req, res) => {
+      const repetitionId = z.string().uuid().parse(req.params.repetitionId);
+      const input = z
+        .object({ date: dateSchema, done: z.boolean() })
+        .parse(req.body);
+      let created = false;
+      const data = await store(res).update((draft) => {
+        const placement = placements(draft).find(
+          (p) => p.membership.id === req.params.id,
+        );
+        if (!placement)
+          throw new HttpError(404, "Активность на доске не найдена");
+        const { membership, activity } = placement;
+        if (activity.kind !== "simple" && activity.kind !== "composite")
+          throw new HttpError(
+            400,
+            "Для времени и количества укажите больший результат; группа считается по подактивностям",
+          );
+        const existingOwner = draft.memberships
+          .flatMap(membershipNodes)
+          .find((m) =>
+            m.repetitions?.some((entry) => entry.id === repetitionId),
+          );
+        const existing = existingOwner?.repetitions?.find(
+          (entry) => entry.id === repetitionId,
+        );
+        if (
+          existing &&
+          (existingOwner!.id !== membership.id || existing.date !== input.date)
+        )
+          throw new HttpError(
+            409,
+            "Это повторное выполнение уже сохранено с другими параметрами",
+          );
+        if (existing && existing.active === input.done) return;
+        const board = draft.boards.find((b) => b.id === membership.boardId)!;
+        if (!input.done) {
+          if (!existing)
+            throw new HttpError(404, "Повторное выполнение не найдено");
+          existing.active = false;
+          return;
+        }
+        if (existing)
+          throw new HttpError(
+            409,
+            "Повторное выполнение уже отменено. Создайте новое",
+          );
+        if (
+          input.date > clock() ||
+          !inActivityPeriod(board, membership, input.date) ||
+          (membership.mode !== "once" &&
+            !matchesSchedule(input.date, membership.schedule))
+        )
+          throw new HttpError(
+            400,
+            "Выберите прошедший или сегодняшний запланированный день",
+          );
+        if (performanceAt(board, membership, input.date).clean < 1)
+          throw new HttpError(
+            409,
+            "Сначала завершите основное выполнение активности",
+          );
+        membership.repetitions ??= [];
+        membership.repetitions.push({
+          id: repetitionId,
+          date: input.date,
+          mode: membership.mode ?? "repeating",
+          active: true,
+        });
+        created = true;
+      });
+      res.status(created ? 201 : 200).json(snapshot(data));
+    },
+  );
   app.put("/api/memberships/:id/progress", async (req, res) => {
     const input = z
       .object({
@@ -729,7 +807,7 @@ export function createApp(
       } else if (input.completedSubtasks !== undefined)
         throw new HttpError(400, "У простой активности нет отдельных шагов");
       if (membership.mode === "once") {
-        const previous = progressAt(board, membership, input.date);
+        const previous = baseProgressAt(board, membership, input.date);
         if (
           (previous?.value ?? 0) === value &&
           (previous?.completedSubtasks.length ?? 0) ===

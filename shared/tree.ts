@@ -16,6 +16,7 @@ export function hasProgress(membership: BoardActivity): boolean {
       Object.keys(m.progress).length > 0 ||
       Object.keys(m.onceProgress ?? {}).length > 0 ||
       !!m.timeSessions?.length ||
+      !!m.repetitions?.length ||
       Object.keys(m.counts ?? {}).length > 0,
   );
 }

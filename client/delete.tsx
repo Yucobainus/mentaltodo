@@ -81,7 +81,7 @@ export function DeleteConfirmation({
         )}
         <p className="field-hint">
           Будут удалены размещения: {affected.length}. История включает отметки,
-          чек-листы, количества и зачтённые сессии времени.
+          чек-листы, количества, повторы и зачтённые сессии времени.
         </p>
         {target.kind === "activity" && boards.length > 0 && (
           <div>

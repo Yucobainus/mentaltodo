@@ -45,6 +45,8 @@ import {
   isPlanned,
   progressAt,
   progressOnDay,
+  performanceAt,
+  performanceOnDay,
   toDate,
 } from "../shared/stats";
 import { request } from "./api";
@@ -70,6 +72,8 @@ import {
 } from "../shared/quantity";
 import { QuantityInput } from "./quantity";
 import { DeleteConfirmation, type DeleteTarget } from "./delete";
+import { RepetitionControls } from "./repetitions";
+import { ResultCharts } from "./results";
 import {
   activityNodes,
   hasProgress as hasMembershipProgress,
@@ -282,7 +286,8 @@ function ActivityRow({
         )
       : 0;
   const entry = progressAt(board, membership, date);
-  const value = entry?.value ?? 0;
+  const performance = performanceAt(board, membership, date);
+  const value = performance.clean;
   const scheduled = isPlanned(board, membership, date);
   const historical =
     !timed &&
@@ -386,6 +391,14 @@ function ActivityRow({
             expected={stats.expectedPercent}
             label={`Прогресс ${activity.title}`}
           />
+          {stats.overdonePercent > 0 && (
+            <small
+              className="overdone-badge"
+              aria-label={`Перевыполнено за период: ${activity.title}`}
+            >
+              +{percent(stats.overdonePercent)}
+            </small>
+          )}
         </div>
         {!oneTime && (
           <span
@@ -415,6 +428,25 @@ function ActivityRow({
           <ChevronDown size={18} />
         </button>
       </div>
+      {performance.overdone > 0 && (
+        <p className="activity-overdone">
+          {oneTime ? "К выбранной дате" : "За выбранный день"}:{" "}
+          <strong>{percent(performance.total * 100)}</strong> · перевыполнено +
+          {percent(performance.overdone * 100)}
+        </p>
+      )}
+      {!timed && !quantity && !group && (
+        <RepetitionControls
+          key={`${membership.id}:${date}`}
+          board={board}
+          membership={membership}
+          date={date}
+          today={today}
+          busy={busy}
+          title={activity.title}
+          save={mutate}
+        />
+      )}
       {quantity && (
         <QuantityInput
           key={`${membership.id}:${date}:${countOnDate(membership, date)}`}
@@ -517,6 +549,18 @@ function ActivityRow({
                   {durationLabel(timeAt(board, membership, date))}
                 </strong>
               </p>
+              {timeAt(board, membership, date) + liveWork >
+                targetMilliseconds(membership) && (
+                <p className="overdone-text">
+                  Сверх цели:{" "}
+                  {durationLabel(
+                    timeAt(board, membership, date) +
+                      liveWork -
+                      targetMilliseconds(membership),
+                  )}{" "}
+                  — в перевыполнение
+                </p>
+              )}
               <div className="activity-time-buttons">
                 {runningHere ? (
                   <>
@@ -564,7 +608,8 @@ function ActivityRow({
               </div>
               <p className="field-hint">
                 После остановки проверьте, на какую доску зачесть время.
-                Короткие сессии и время сверх дневной цели тоже учитываются.
+                Короткие сессии учитываются частично, время сверх цели —
+                отдельно как перевыполнение.
               </p>
             </div>
           )}
@@ -618,7 +663,8 @@ function ActivityRow({
                 `${durationLabel(stats.trackedMs ?? 0)} / ${durationLabel(stats.targetMs ?? 0)} за период`
               ) : (
                 <>
-                  {number(stats.completed)} из {stats.planned} выполнений
+                  {number(stats.completed)} из {stats.planned} выполнений ·
+                  дополнительно {number(stats.overdoneCompleted)}
                 </>
               )}
             </span>
@@ -804,7 +850,16 @@ export default function App() {
     ? memberships.filter((m) => isPlanned(board, m, date))
     : [];
   const dailyValue = (m: BoardActivity) =>
-    board ? (progressAt(board, m, date)?.value ?? 0) : 0;
+    board ? performanceAt(board, m, date).clean : 0;
+  const dailyOverdone =
+    board && dailyMemberships.length
+      ? (dailyMemberships.reduce(
+          (sum, m) => sum + performanceOnDay(board, m, date).overdone,
+          0,
+        ) /
+          dailyMemberships.length) *
+        100
+      : 0;
   const dailyCompleted = dailyMemberships.filter(
     (m) => dailyValue(m) >= 1,
   ).length;
@@ -1143,6 +1198,11 @@ export default function App() {
                               ? `${dailyPartial} в процессе. Продолжайте в своём ритме.`
                               : "Каждый небольшой шаг имеет значение"}
                       </p>
+                      {dailyOverdone > 0 && (
+                        <p className="overdone-text">
+                          Перевыполнено за день: +{percent(dailyOverdone)}
+                        </p>
+                      )}
                     </div>
                   </div>
                   <div className="period-overview">
@@ -1166,6 +1226,13 @@ export default function App() {
                       expected={stats.expectedPercent}
                       label="Общий прогресс доски"
                     />
+                    <p className="period-overdone">
+                      Перевыполнено:{" "}
+                      <strong>+{percent(stats.overdonePercent)}</strong>
+                      <span>
+                        Чистый + перевыполнение: {percent(stats.totalPercent)}
+                      </span>
+                    </p>
                     <div className="period-bottom">
                       <span>
                         {number(stats.completed)} из {stats.planned}{" "}
@@ -1780,7 +1847,7 @@ function Statistics({
           <span className="stat-icon">
             <Target size={21} />
           </span>
-          <span>Прогресс периода</span>
+          <span>Чистый результат</span>
           <strong>{percent(stats.percent)}</strong>
           <small>По плану к сегодня: {percent(stats.expectedPercent)}</small>
         </article>
@@ -1807,6 +1874,12 @@ function Statistics({
           <small>Включая частичное выполнение</small>
         </article>
       </div>
+      <ResultCharts
+        key={board.id}
+        board={board}
+        memberships={data.memberships}
+        today={today}
+      />
       <section className="stats-panel">
         <div className="section-heading">
           <div>
@@ -1831,7 +1904,7 @@ function Statistics({
                     0,
                   )
                 : 0;
-            const level = Math.ceil((total / maxPerDay) * 4);
+            const level = Math.min(4, Math.ceil((total / maxPerDay) * 4));
             return (
               <div
                 key={day}
@@ -1868,9 +1941,10 @@ function Statistics({
           </div>
         </div>
         <div className="stats-table">
-          <div className="stats-table-head">
+          <div className="stats-table-head with-overdone">
             <span>Активность</span>
             <span>Прогресс периода</span>
+            <span>Перевыполнено</span>
             <span>Лучшая серия</span>
             <span>Выполнено</span>
           </div>
@@ -1880,7 +1954,7 @@ function Statistics({
             )!;
             const result = activityStats(board, m, today);
             return (
-              <div className="stats-table-row" key={m.id}>
+              <div className="stats-table-row with-overdone" key={m.id}>
                 <div className="stats-activity">
                   <ActivityGlyph icon={activity.icon} />
                   <span>
@@ -1900,6 +1974,9 @@ function Statistics({
                   />
                   <strong>{percent(result.percent)}</strong>
                 </div>
+                <span className="table-overdone">
+                  +{percent(result.overdonePercent)}
+                </span>
                 <span className="table-streak">
                   {m.mode === "once" ? (
                     "—"
@@ -1917,7 +1994,7 @@ function Statistics({
                     `${durationLabel(result.trackedMs)} / ${durationLabel(result.targetMs ?? 0)}`
                   ) : (
                     <>
-                      {number(result.completed)} / {result.planned}
+                      {number(result.totalCompleted)} / {result.planned}
                     </>
                   )}
                 </span>

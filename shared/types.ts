@@ -47,6 +47,12 @@ export interface TimeSession {
   source: "stopwatch" | "pomodoro";
   durations: TimeDuration[];
 }
+export interface Repetition {
+  id: string;
+  date: DateKey;
+  mode: CompletionMode;
+  active: boolean;
+}
 export interface BoardActivity {
   id: string;
   boardId: string;
@@ -62,6 +68,7 @@ export interface BoardActivity {
   targetCount?: number;
   counts?: Record<DateKey, number>;
   children?: BoardActivity[];
+  repetitions?: Repetition[];
 }
 export interface AppData {
   version: 1;
@@ -82,6 +89,10 @@ export interface ActivityStats {
   planned: number;
   completed: number;
   percent: number;
+  overdonePercent: number;
+  totalPercent: number;
+  overdoneCompleted: number;
+  totalCompleted: number;
   expectedPercent: number;
   bestStreak: number;
   currentStreak: number;

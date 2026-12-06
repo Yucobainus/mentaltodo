@@ -160,14 +160,14 @@ export function syncChildren(
       activityId: child.id,
       addedAt: parent.addedAt,
       schedule: parent.schedule,
-      mode: parent.mode,
+      mode: parent.mode ?? "repeating",
       progress: {},
       ...(parent.mode === "once" ? { onceProgress: {} } : {}),
     };
     if (old) recalculateSteps(membership, old, child);
     membership.addedAt = parent.addedAt;
     membership.schedule = parent.schedule;
-    membership.mode = parent.mode;
+    membership.mode = parent.mode ?? "repeating";
     if (child.kind === "timed") {
       membership.tracking = "time";
       membership.targetSeconds ??= child.targetSeconds!;

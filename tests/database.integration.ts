@@ -803,6 +803,90 @@ test("real PostgreSQL authentication, sessions, isolation, and concurrent writes
         }
       },
     );
+    await t.test(
+      "repeat events remain idempotent and undoable across concurrent PostgreSQL writes and reconnection",
+      async () => {
+        const created = await call(
+          "/activities",
+          "POST",
+          {
+            title: "Overdone QA",
+            category: "Личное",
+            icon: "leaf",
+            kind: "simple",
+          },
+          cookieA,
+        );
+        assert.equal(created.status, 201);
+        const activity = (
+          (await created.json()) as Bootstrap
+        ).data.activities.at(-1)!;
+        const attached = await call(
+          `/boards/${boardId}/activities`,
+          "POST",
+          {
+            activityId: activity.id,
+            addedAt: "2026-12-01",
+            schedule: { type: "daily", days: [], dates: [] },
+          },
+          cookieA,
+        );
+        const membership = (
+          (await attached.json()) as Bootstrap
+        ).data.memberships.at(-1)!;
+        assert.equal(
+          (
+            await call(
+              `/memberships/${membership.id}/progress`,
+              "PUT",
+              { date: "2026-12-02", done: true },
+              cookieA,
+            )
+          ).status,
+          200,
+        );
+        const event = randomUUID(),
+          path = `/memberships/${membership.id}/repetitions/${event}`,
+          input = { date: "2026-12-02", done: true };
+        const responses = await Promise.all(
+          Array.from({ length: 3 }, () => call(path, "PUT", input, cookieA)),
+        );
+        assert.equal(responses.filter((r) => r.status === 201).length, 1);
+        assert.ok(responses.every((r) => r.ok));
+        assert.equal((await call(path, "PUT", input, cookieB)).status, 404);
+        assert.equal(
+          (await call(path, "PUT", { ...input, done: false }, cookieA)).status,
+          200,
+        );
+        assert.equal(
+          (
+            await call(
+              `/memberships/${membership.id}/repetitions/${randomUUID()}`,
+              "PUT",
+              input,
+              cookieA,
+            )
+          ).status,
+          201,
+        );
+        const reopenedPool = createPool(config.DATABASE_URL);
+        try {
+          const restored = await new PostgresStore(reopenedPool, userA).read();
+          const saved = restored.memberships.find(
+            (m) => m.id === membership.id,
+          )!;
+          assert.equal(saved.progress["2026-12-02"].value, 1);
+          assert.equal(saved.repetitions!.length, 2);
+          assert.equal(saved.repetitions!.filter((e) => e.active).length, 1);
+          assert.equal(
+            saved.repetitions!.find((e) => e.id === event)!.active,
+            false,
+          );
+        } finally {
+          await reopenedPool.end();
+        }
+      },
+    );
   } finally {
     server.closeAllConnections();
     await new Promise<void>((done, reject) =>

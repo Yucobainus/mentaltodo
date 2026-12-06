@@ -58,7 +58,9 @@ test("small sessions and work beyond a daily target all contribute to the total"
   });
   const stats = activityStats(board, m, "2026-12-02");
   assert.equal(stats.trackedMs, 3 * 3600_000 + 250);
-  assert.ok(stats.percent > 30);
+  assert.equal(stats.percent, 10);
+  assert.ok(stats.overdonePercent > 20);
+  assert.ok(stats.totalPercent > 30);
   assert.ok(progressAt(board, m, "2026-12-01")!.value > 3);
   assert.equal(stats.missed, 0);
   const over = activityStats(
@@ -66,7 +68,9 @@ test("small sessions and work beyond a daily target all contribute to the total"
     member({ timeSessions: [session("2026-12-01", 12 * 3600_000)] }),
     "2026-12-10",
   );
-  assert.equal(over.percent, 100);
+  assert.equal(over.percent, 10);
+  assert.equal(over.overdonePercent, 110);
+  assert.equal(over.totalPercent, 120);
   assert.equal(over.trackedMs, 12 * 3600_000);
 });
 
@@ -83,7 +87,9 @@ test("unscheduled work contributes while out-of-period and future records do not
   assert.equal(activityStats(board, m, "2026-12-04").trackedMs, 0);
   const stats = activityStats(board, m, "2026-12-10");
   assert.equal(stats.planned, 2);
-  assert.equal(stats.percent, 50);
+  assert.equal(stats.percent, 0);
+  assert.equal(stats.overdonePercent, 50);
+  assert.equal(stats.totalPercent, 50);
   assert.equal(progressOnDay(board, m, "2026-12-05"), 1);
 });
 

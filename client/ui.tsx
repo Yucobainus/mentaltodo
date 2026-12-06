@@ -33,7 +33,7 @@ export function ActivityGlyph({
   );
 }
 export const percent = (value: number) =>
-  value > 0 && value < 1 ? "<1%" : `${Math.round(value)}%`;
+  value > 0 && value < 0.05 ? "<0,1%" : `${number(value)}%`;
 export const number = (value: number) =>
   new Intl.NumberFormat("ru", { maximumFractionDigits: 1 }).format(value);
 export const formatDate = (

@@ -882,10 +882,13 @@ h1 {
   color: #31866c;
 }
 .activity-time-controls {
+  display: grid;
+  gap: 12px;
   margin: 18px 0;
   padding: 16px;
   background: #edf5f0;
   border-radius: 9px;
+  line-height: 1.6;
 }
 .activity-time-controls > p:first-child {
   display: flex;
@@ -894,12 +897,23 @@ h1 {
   gap: 7px;
   font-size: 0.875rem;
 }
+.activity-time-tracked {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.activity-time-tracked > svg {
+  flex-shrink: 0;
+}
+.activity-time-tracked > span {
+  min-width: 0;
+}
 .activity-time-buttons {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 9px;
-  margin: 13px 0;
+  margin: 0;
 }
 .activity-time-buttons > span {
   font-size: 0.8125rem;
@@ -1222,6 +1236,8 @@ h1 {
   font-size: 0.875rem;
   letter-spacing: -0.12px;
   font-weight: 650;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
 }
 .activity-name > span {
   display: flex;
@@ -1236,6 +1252,7 @@ h1 {
 }
 .row-progress {
   width: 145px;
+  flex-shrink: 0;
   margin: 0 22px 0 12px;
 }
 .row-progress > div:first-child {
@@ -1266,6 +1283,8 @@ h1 {
   color: #b1bbb2;
   font-size: 0.6875rem;
   min-width: 35px;
+  width: 48px;
+  flex-shrink: 0;
 }
 .streak.warm {
   color: #c8a576;

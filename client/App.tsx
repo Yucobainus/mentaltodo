@@ -400,7 +400,7 @@ function ActivityRow({
             </small>
           )}
         </div>
-        {!oneTime && (
+        {!oneTime ? (
           <span
             className={`streak ${stats.currentStreak >= 3 ? "warm" : ""}`}
             title={`Текущая серия: ${stats.currentStreak}. Лучшая: ${stats.bestStreak}`}
@@ -408,6 +408,8 @@ function ActivityRow({
             <Flame size={16} />
             <span>{stats.currentStreak}</span>
           </span>
+        ) : (
+          <span className="streak" aria-hidden="true" />
         )}
         <button
           className="icon-button activity-settings"
@@ -542,12 +544,14 @@ function ActivityRow({
                   )}
                 </strong>
               </p>
-              <p>
+              <p className="activity-time-tracked">
                 <Clock3 size={17} />
-                {oneTime ? "Всего на доске" : "За выбранный день"}:{" "}
-                <strong>
-                  {durationLabel(timeAt(board, membership, date))}
-                </strong>
+                <span>
+                  {oneTime ? "Всего на доске" : "За выбранный день"}:{" "}
+                  <strong>
+                    {durationLabel(timeAt(board, membership, date))}
+                  </strong>
+                </span>
               </p>
               {timeAt(board, membership, date) + liveWork >
                 targetMilliseconds(membership) && (

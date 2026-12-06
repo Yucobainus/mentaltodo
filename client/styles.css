@@ -3452,6 +3452,61 @@ h1 {
   color: #91a18e;
   font-size: 0.75rem;
 }
+.library-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.library-actions .library-edit {
+  margin-bottom: 0;
+}
+.danger-text {
+  color: #a4473d;
+}
+.danger-text:hover {
+  color: #80342c;
+}
+.button.danger {
+  background: #ad4b40;
+  color: white;
+  border: 1px solid #ad4b40;
+}
+.button.danger:hover {
+  background: #913c33;
+  border-color: #913c33;
+}
+.button.danger-secondary {
+  color: #a4473d;
+  background: #fff7f5;
+  border: 1px solid #ecd6d2;
+}
+.delete-action {
+  border-top: 1px solid #e6ece6;
+  padding-top: 18px;
+}
+.delete-confirmation p {
+  margin: 0;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.delete-confirmation .delete-name {
+  font-weight: 600;
+  color: #294536;
+}
+.delete-board-list {
+  margin: 8px 0 0;
+  padding-left: 22px;
+  max-height: 140px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.delete-timer-note {
+  padding: 12px;
+  background: #f1f5ec;
+  border-radius: 8px;
+}
 .quantity-controls {
   display: grid;
   grid-template-columns: minmax(100px, 1fr) 100px auto;

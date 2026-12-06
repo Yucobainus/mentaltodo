@@ -249,6 +249,40 @@ export function createApp(
     });
     res.json(snapshot(data));
   });
+  app.delete("/api/boards/:id", async (req, res) => {
+    const data = await store(res).update((draft) => {
+      if (!draft.boards.some((board) => board.id === req.params.id))
+        throw new HttpError(404, "Доска не найдена");
+      draft.boards = draft.boards.filter((board) => board.id !== req.params.id);
+      draft.memberships = draft.memberships.filter(
+        (m) => m.boardId !== req.params.id,
+      );
+    });
+    res.json(snapshot(data));
+  });
+  app.delete("/api/activities/:id", async (req, res) => {
+    const data = await store(res).update((draft) => {
+      if (!draft.activities.some((activity) => activity.id === req.params.id))
+        throw new HttpError(404, "Активность не найдена");
+      draft.activities = draft.activities.filter(
+        (activity) => activity.id !== req.params.id,
+      );
+      draft.memberships = draft.memberships.filter(
+        (m) => m.activityId !== req.params.id,
+      );
+    });
+    res.json(snapshot(data));
+  });
+  app.delete("/api/memberships/:id", async (req, res) => {
+    const data = await store(res).update((draft) => {
+      if (!draft.memberships.some((m) => m.id === req.params.id))
+        throw new HttpError(404, "Активность на доске не найдена");
+      draft.memberships = draft.memberships.filter(
+        (m) => m.id !== req.params.id,
+      );
+    });
+    res.json(snapshot(data));
+  });
   app.post("/api/activities", async (req, res) => {
     const input = activitySchema.parse(req.body);
     const data = await store(res).update((draft) => {

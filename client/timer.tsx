@@ -85,6 +85,13 @@ export function useTimer(userId: string) {
   function clear(id: string) {
     setState((current) => (current?.id === id ? null : current));
   }
+  function detachTargets(ids: string[]) {
+    setState((current) =>
+      current?.targetMembershipId && ids.includes(current.targetMembershipId)
+        ? { ...current, targetMembershipId: undefined }
+        : current,
+    );
+  }
   return {
     state,
     snapshot,
@@ -98,6 +105,7 @@ export function useTimer(userId: string) {
     resume,
     stop,
     clear,
+    detachTargets,
   };
 }
 export type TimerController = ReturnType<typeof useTimer>;
@@ -127,7 +135,7 @@ export function TimerWidget({
     setBoardId(target?.boardId ?? "");
     setMembershipId(target?.id ?? "");
     setSaveError("");
-  }, [state?.id, state?.status]);
+  }, [state?.id, state?.status, state?.targetMembershipId]);
   const available = data.memberships.filter((m) => {
     const activity = data.activities.find((a) => a.id === m.activityId);
     const board = data.boards.find((b) => b.id === m.boardId);
@@ -287,7 +295,11 @@ export function TimerWidget({
                     Доска
                     <select
                       required
-                      value={boardId}
+                      value={
+                        available.some((m) => m.boardId === boardId)
+                          ? boardId
+                          : ""
+                      }
                       onChange={(e) => {
                         setBoardId(e.target.value);
                         setMembershipId("");
@@ -312,7 +324,11 @@ export function TimerWidget({
                     Активность
                     <select
                       required
-                      value={membershipId}
+                      value={
+                        choices.some((m) => m.id === membershipId)
+                          ? membershipId
+                          : ""
+                      }
                       onChange={(e) => {
                         setMembershipId(e.target.value);
                         setSaveError("");

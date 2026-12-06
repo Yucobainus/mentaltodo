@@ -52,12 +52,14 @@ export function BoardForm({
   submit,
   close,
   busy,
+  remove,
 }: {
   board?: Board;
   today: string;
   submit: Submit;
   close: () => void;
   busy: boolean;
+  remove?: () => void;
 }) {
   const [title, setTitle] = useState(board?.title ?? "");
   const [description, setDescription] = useState(board?.description ?? "");
@@ -153,6 +155,19 @@ export function BoardForm({
             ))}
           </div>
         </fieldset>
+        {board && remove && (
+          <div className="delete-action">
+            <button
+              className="text-button danger-text"
+              type="button"
+              disabled={busy}
+              onClick={remove}
+            >
+              <Trash2 size={16} />
+              Удалить доску
+            </button>
+          </div>
+        )}
         <footer className="modal-footer">
           <button className="button secondary" type="button" onClick={close}>
             Отмена
@@ -525,6 +540,7 @@ export function AddActivityForm({
   close,
   busy,
   create,
+  remove,
 }: {
   data: AppData;
   initialBoardId?: string;
@@ -535,6 +551,7 @@ export function AddActivityForm({
   close: () => void;
   busy: boolean;
   create: () => void;
+  remove?: () => void;
 }) {
   const fixedActivityId = membership?.activityId ?? initialActivityId;
   const [boardId, setBoardId] = useState(
@@ -919,6 +936,19 @@ export function AddActivityForm({
             ? "Настройки изменятся только на этой доске. Сохранённые отметки не удаляются; статистика учитывает новое расписание и дату начала."
             : "Прогресс считается с даты начала, отдельно для этой доски."}
         </p>
+        {membership && remove && (
+          <div className="delete-action">
+            <button
+              className="text-button danger-text"
+              type="button"
+              disabled={busy}
+              onClick={remove}
+            >
+              <Trash2 size={16} />
+              Убрать с этой доски
+            </button>
+          </div>
+        )}
         <footer className="modal-footer">
           <button className="button secondary" type="button" onClick={close}>
             Отмена

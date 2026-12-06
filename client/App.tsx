@@ -26,6 +26,7 @@ import {
   Pause,
   Square,
   Hash,
+  Trash2,
 } from "lucide-react";
 import type {
   Activity,
@@ -68,6 +69,7 @@ import {
   isQuantity,
 } from "../shared/quantity";
 import { QuantityInput } from "./quantity";
+import { DeleteConfirmation, type DeleteTarget } from "./delete";
 import {
   durationLabel,
   isTimed,
@@ -575,8 +577,10 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [saved, setSaved] = useState(false);
+  const [savedMessage, setSavedMessage] = useState("Сохранено");
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<"all" | "day">("all");
@@ -655,6 +659,24 @@ export default function App() {
         setDate(clampDate(response.today, created));
         navigate("board");
       }
+      if (method === "DELETE") {
+        if (!response.data.boards.some((b) => b.id === boardId)) {
+          const next = response.data.boards[0];
+          setBoardId(next?.id ?? "");
+          setDate(next ? clampDate(response.today, next) : "");
+        }
+        setExpanded((current) =>
+          current.filter((id) =>
+            response.data.memberships.some((m) => m.id === id),
+          ),
+        );
+        if (
+          view === "activity" &&
+          !response.data.activities.some((a) => a.id === editingActivityId)
+        )
+          navigate(editorReturnView.current);
+      }
+      setSavedMessage(method === "DELETE" ? "Удалено" : "Сохранено");
       setSaved(true);
       if (savedTimer.current) clearTimeout(savedTimer.current);
       savedTimer.current = setTimeout(() => setSaved(false), 2200);
@@ -752,6 +774,39 @@ export default function App() {
     setMobileNav(false);
     setView("activity");
     location.hash = `activity/${activityId}`;
+  };
+  const beginDelete = (target: DeleteTarget) => {
+    setError("");
+    setDialog(null);
+    setDeleting(target);
+  };
+  const deletedMembershipIds = deleting
+    ? data.memberships
+        .filter((m) =>
+          deleting.kind === "board"
+            ? m.boardId === deleting.id
+            : deleting.kind === "activity"
+              ? m.activityId === deleting.id
+              : m.id === deleting.id,
+        )
+        .map((m) => m.id)
+    : [];
+  const timerAffected =
+    !!timer.state?.targetMembershipId &&
+    deletedMembershipIds.includes(timer.state.targetMembershipId);
+  const confirmDelete = async () => {
+    if (!deleting) return;
+    const resource =
+      deleting.kind === "board"
+        ? "boards"
+        : deleting.kind === "activity"
+          ? "activities"
+          : "memberships";
+    if (await mutate(`/${resource}/${deleting.id}`, "DELETE", undefined)) {
+      timer.detachTargets(deletedMembershipIds);
+      if (timerAffected) timer.setOpen(true);
+      setDeleting(null);
+    }
   };
   const dayLabel = date
     ? formatDate(date, { weekday: "long", day: "numeric", month: "long" })
@@ -908,7 +963,7 @@ export default function App() {
                 ) : saved ? (
                   <>
                     <Check size={14} />
-                    Сохранено
+                    {savedMessage}
                   </>
                 ) : null}
               </span>
@@ -1311,13 +1366,29 @@ export default function App() {
                           </div>
                           <h2>{activity.title}</h2>
                           <p>{activity.description}</p>
-                          <button
-                            className="text-button library-edit"
-                            onClick={() => editActivity(activity.id)}
-                          >
-                            <Pencil size={16} />
-                            Редактировать
-                          </button>
+                          <div className="library-actions">
+                            <button
+                              className="text-button library-edit"
+                              onClick={() => editActivity(activity.id)}
+                            >
+                              <Pencil size={16} />
+                              Редактировать
+                            </button>
+                            <button
+                              className="text-button danger-text"
+                              disabled={busy}
+                              aria-label={`Удалить активность: ${activity.title}`}
+                              onClick={() =>
+                                beginDelete({
+                                  kind: "activity",
+                                  id: activity.id,
+                                })
+                              }
+                            >
+                              <Trash2 size={16} />
+                              Удалить
+                            </button>
+                          </div>
                           <div className="library-card-bottom">
                             <span>
                               {activity.kind === "composite"
@@ -1379,15 +1450,32 @@ export default function App() {
                     <h1>Редактировать активность</h1>
                     <p>{editingActivity?.title ?? "Активность не найдена"}</p>
                   </div>
-                  <button
-                    className="button secondary"
-                    onClick={() => navigate(editorReturnView.current)}
-                  >
-                    <ChevronLeft size={17} />
-                    {editorReturnView.current === "board"
-                      ? "Назад к доске"
-                      : "Ко всем активностям"}
-                  </button>
+                  <div className="heading-actions">
+                    {editingActivity && (
+                      <button
+                        className="button danger-secondary"
+                        disabled={busy}
+                        onClick={() =>
+                          beginDelete({
+                            kind: "activity",
+                            id: editingActivity.id,
+                          })
+                        }
+                      >
+                        <Trash2 size={16} />
+                        Удалить активность
+                      </button>
+                    )}
+                    <button
+                      className="button secondary"
+                      onClick={() => navigate(editorReturnView.current)}
+                    >
+                      <ChevronLeft size={17} />
+                      {editorReturnView.current === "board"
+                        ? "Назад к доске"
+                        : "Ко всем активностям"}
+                    </button>
+                  </div>
                 </div>
                 {editingActivity ? (
                   <section className="activity-editor-panel">
@@ -1448,6 +1536,7 @@ export default function App() {
         {dialog === "edit-board" && board && (
           <BoardForm
             board={board}
+            remove={() => beginDelete({ kind: "board", id: board.id })}
             today={today}
             submit={async (path, method, body) => {
               const success = await mutate(path, method, body);
@@ -1488,11 +1577,27 @@ export default function App() {
             key={editingMembership.id}
             data={data}
             membership={editingMembership}
+            remove={() =>
+              beginDelete({ kind: "membership", id: editingMembership.id })
+            }
             today={today}
             submit={mutate}
             busy={busy}
             close={() => setDialog(null)}
             create={() => openDialog("new-activity")}
+          />
+        )}
+        {deleting && (
+          <DeleteConfirmation
+            target={deleting}
+            data={data}
+            busy={busy}
+            timerAffected={timerAffected}
+            close={() => {
+              setDeleting(null);
+              setError("");
+            }}
+            confirm={confirmDelete}
           />
         )}
         {dialog === "about" && (

@@ -489,6 +489,174 @@ test("real PostgreSQL authentication, sessions, isolation, and concurrent writes
         }
       },
     );
+    await t.test(
+      "deletions cascade atomically, remain private, and persist after reconnecting",
+      async () => {
+        const before = (
+          (await (
+            await call("/bootstrap", "GET", undefined, cookieA)
+          ).json()) as Bootstrap
+        ).data;
+        const created = await call(
+          "/activities",
+          "POST",
+          {
+            title: "Deletion QA",
+            category: "Личное",
+            icon: "leaf",
+            kind: "quantity",
+            targetCount: 10,
+          },
+          cookieA,
+        );
+        assert.equal(created.status, 201);
+        const activity = (
+          (await created.json()) as Bootstrap
+        ).data.activities.at(-1)!;
+        const boards: string[] = [],
+          memberships: string[] = [];
+        const schedule = { type: "daily", days: [], dates: [] };
+        for (const quantity of [5, 7]) {
+          const newBoard = await call(
+            "/boards",
+            "POST",
+            { ...board, title: "Deletion QA board" },
+            cookieA,
+          );
+          assert.equal(newBoard.status, 201);
+          const id = ((await newBoard.json()) as Bootstrap).data.boards.at(
+            -1,
+          )!.id;
+          boards.push(id);
+          const attached = await call(
+            `/boards/${id}/activities`,
+            "POST",
+            { activityId: activity.id, addedAt: "2026-12-01", schedule },
+            cookieA,
+          );
+          assert.equal(attached.status, 201);
+          const membership = (
+            (await attached.json()) as Bootstrap
+          ).data.memberships.at(-1)!;
+          memberships.push(membership.id);
+          assert.equal(
+            (
+              await call(
+                `/memberships/${membership.id}/progress`,
+                "PUT",
+                { date: "2026-12-02", quantity },
+                cookieA,
+              )
+            ).status,
+            200,
+          );
+        }
+        for (const path of [
+          `/boards/${boards[0]}`,
+          `/activities/${activity.id}`,
+          `/memberships/${memberships[0]}`,
+        ])
+          assert.equal(
+            (await call(path, "DELETE", undefined, cookieB)).status,
+            404,
+          );
+        assert.equal(
+          (
+            await call(
+              `/memberships/${memberships[0]}`,
+              "DELETE",
+              undefined,
+              cookieA,
+            )
+          ).status,
+          200,
+        );
+        let data = (
+          (await (
+            await call("/bootstrap", "GET", undefined, cookieA)
+          ).json()) as Bootstrap
+        ).data;
+        assert.equal(
+          data.memberships.find((m) => m.id === memberships[1])!.counts![
+            "2026-12-02"
+          ],
+          7,
+        );
+        assert.ok(data.activities.some((a) => a.id === activity.id));
+        assert.equal(
+          (
+            await call(
+              `/boards/${boards[0]}/activities`,
+              "POST",
+              { activityId: activity.id, addedAt: "2026-12-01", schedule },
+              cookieA,
+            )
+          ).status,
+          201,
+        );
+        assert.equal(
+          (await call(`/boards/${boards[0]}`, "DELETE", undefined, cookieA))
+            .status,
+          200,
+        );
+        data = (
+          (await (
+            await call("/bootstrap", "GET", undefined, cookieA)
+          ).json()) as Bootstrap
+        ).data;
+        assert.ok(data.memberships.every((m) => m.boardId !== boards[0]));
+        assert.ok(data.activities.some((a) => a.id === activity.id));
+        assert.equal(
+          data.memberships.find((m) => m.id === memberships[1])!.counts![
+            "2026-12-02"
+          ],
+          7,
+        );
+        assert.equal(
+          (
+            await call(
+              `/activities/${activity.id}`,
+              "DELETE",
+              undefined,
+              cookieA,
+            )
+          ).status,
+          200,
+        );
+        assert.equal(
+          (
+            await call(
+              `/activities/${activity.id}`,
+              "DELETE",
+              undefined,
+              cookieA,
+            )
+          ).status,
+          404,
+        );
+        data = (
+          (await (
+            await call("/bootstrap", "GET", undefined, cookieA)
+          ).json()) as Bootstrap
+        ).data;
+        assert.ok(data.memberships.every((m) => m.activityId !== activity.id));
+        assert.ok(data.boards.some((b) => b.id === boards[1]));
+        assert.equal(
+          (await call(`/boards/${boards[1]}`, "DELETE", undefined, cookieA))
+            .status,
+          200,
+        );
+        const reopenedPool = createPool(config.DATABASE_URL);
+        try {
+          assert.deepEqual(
+            await new PostgresStore(reopenedPool, userA).read(),
+            before,
+          );
+        } finally {
+          await reopenedPool.end();
+        }
+      },
+    );
   } finally {
     server.closeAllConnections();
     await new Promise<void>((done, reject) =>
